@@ -135,7 +135,7 @@ def srcOperands : Inst → List Operand
   | .vMaxF32 _ a b | .vMinF32 _ a b => [a, b]
   | .vFmacF32 dst a b => [dst, a, b] -- Accumulator `dst` is ALSO read!
   | .vFmaF32 _ a b c | .vDivFmasF32 _ a b c | .vDivFixupF32 _ a b c
-  | .vDivScaleF32 _ _ a b c | .vWmmaF32F16 _ a b c | .vWmmaF32BF16 _ a b c => [a, b, c]
+  | .vDivScaleF32 _ _ a b c | .vWmmaF32F16 _ a b c | .vWmmaF32BF16 _ a b c | .vWmmaF32FP8 _ a b c => [a, b, c]
   | .vAddCoCiU32 _ _ a b ci => [a, b, ci]
   | .vMadCoU64U32 _ _ a b c => [a, b, c]
   | .vCndmaskB32 _ f t m => [f, t, m]
@@ -155,7 +155,7 @@ def srcOperands : Inst → List Operand
   | .sAlu _ _ srcs => srcs
   | _ => []
 
-/-- Check WMMA operand VGPR width conforms to target architecture (`8` on gfx1151, `4` on gfx1201). -/
+/-- Check WMMA FP16/BF16 operand VGPR width (`8` on gfx1151, `4` on gfx1201). -/
 def wmmaWidthOk (arch : Arch) (dst a b : Operand) : Bool :=
   let dLen := (operandVgprs dst).length
   let aLen := (operandVgprs a).length
@@ -163,6 +163,15 @@ def wmmaWidthOk (arch : Arch) (dst a b : Operand) : Bool :=
   match arch with
   | .gfx1151 => dLen == 8 && aLen == 8 && bLen == 8
   | .gfx1201 => dLen == 8 && aLen == 4 && bLen == 4
+
+/-- Check RDNA 4 (gfx1201) exclusive FP8/BF8 WMMA operand VGPR width (`2` VGPRs per input; rejected on gfx1151!). -/
+def wmmaFP8WidthOk (arch : Arch) (dst a b : Operand) : Bool :=
+  let dLen := (operandVgprs dst).length
+  let aLen := (operandVgprs a).length
+  let bLen := (operandVgprs b).length
+  match arch with
+  | .gfx1151 => false  -- Hardware FP8 WMMA does not exist on RDNA 3.5!
+  | .gfx1201 => dLen == 8 && aLen == 2 && bLen == 2
 
 /--
   Dual-Architecture RDNA 3.5 (`gfx1151`) & RDNA 4 (`gfx1201`) Static Verifier:
@@ -278,6 +287,9 @@ def verifyKernelSafety (k : Kernel) : SafetyReport := Id.run do
     -- WMMA & VOPD dual-issue accounting
     | .vWmmaF32F16 dst a b _ | .vWmmaF32BF16 dst a b _ =>
       if !wmmaWidthOk arch dst a b then wmmaErr := pc :: wmmaErr
+      st := { st with wmmaOpsSeen := st.wmmaOpsSeen + 1 }
+    | .vWmmaF32FP8 dst a b _ =>
+      if !wmmaFP8WidthOk arch dst a b then wmmaErr := pc :: wmmaErr
       st := { st with wmmaOpsSeen := st.wmmaOpsSeen + 1 }
     | .vDual _ _ =>
       st := { st with dualOpsSeen := st.dualOpsSeen + 1 }

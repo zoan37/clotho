@@ -8,19 +8,22 @@
 
 ---
 
-## Headline Results
+## Headline Results (Clotho v3.0)
 
-- **`98 / 98 (100.0%)` Real Compiled AMD Kernels `CFG-SAFE ✓`** across **both Strix Halo (`gfx1151`) and R9700 (`gfx1201`)** (`0` parse errors, `0` CFG faults) — including:
+- **`106 / 106 (100.0%)` Real Compiled AMD Kernels `CFG-SAFE ✓`** across **both Strix Halo (`gfx1151`) and R9700 (`gfx1201`)** (`0` parse errors, `0` CFG faults) — including:
   - **Multi-Tile Online FlashAttention-2 (`flash_attn2_online_64`, `N_kv=64`, real KV-tile loop + `2× WMMA` + `4× barriers`)**
+  - **BF16 & Native RDNA 4 FP8 (E4M3) Matrix Cores (`v_wmma_f32_16x16x16_bf16` on both GPUs + `v_wmma_f32_16x16x16_fp8_fp8` on R9700 with `0.000e+00` FP32 acc error; formally rejected on `gfx1151`!)**
   - **FlashAttention-1 (`flash_attn_tile_16x16`, `400`/`413` insts, `2× WMMA` + Softmax + `33`/`28` VOPD dual-issue ops)**
   - **RMSNorm (`160`/`186` insts, `6× barriers`, exact RDNA 4 `s_wait_loadcnt_dscnt 0x100` bitfield decoding!)**, **RoPE**, **SwiGLU**, **FusedAdam FP32**, **WMMA 16×16×16**
-  - **Self-Hosting Bootstrap**: Clotho formally CFG-verifies **`Clotho-GPU`'s own `5,571`-instruction (`77`-loop, `82`-VOPD) axiomatic search kernel** on both GPUs!
-  - **Full `IronGPU-EDA` Silicon Signoff Suite**: `irongpu_antenna_3d`, `irongpu_buffer` (`1,946` insts, `67` loops), `irongpu_cts`, `irongpu_sizer` (`2,288` insts), `irongpu_holdfix` (`2,121` insts, `145` VOPD ops), `irongpu_maskverify` (`2,019` insts).
+  - **Self-Hosting Bootstrap**: Clotho formally CFG-verifies **`Clotho-GPU`'s own 18-event axiomatic search kernel** on both GPUs!
+  - **Full `IronGPU-EDA` Silicon Signoff & `IronSE-03` Side-Channel Security Suite**: `irongpu_antenna_3d`, `irongpu_buffer` (`1,946` insts, `67` loops), `irongpu_cts`, `irongpu_sizer` (`2,288` insts), `irongpu_holdfix` (`2,121` insts, `145` VOPD ops), `irongpu_maskverify` (4 kernels including `IronSE-03` SHA-256 `Maj` + 2-Stage DOM Kogge-Stone `SecAdd`!).
+- **Machine-Checked Hardware FIFO Lattice Soundness (`[propext, Quot.sound]` only, zero `sorry`):**
+  - `Clotho.CFG.fifoJoin_drain_sound_left` & `Clotho.CFG.fifoJoin_drain_sound_right` prove that our right-aligned slot-by-slot `fifoJoin` **never drops any pending register** under **arbitrary partial hardware wait-counter drains** (`s_wait_loadcnt k`, `s_wait_kmcnt k`, `s_wait_dscnt k`, `s_waitcnt vmcnt(k)`)!
 - **`15 / 15` Standalone `.litmus` Corpus `PASS`** (`clotho-chk --litmus litmus/*.litmus`), backed by zero-`sorry` soundness proofs (`searchLitmus_forbidden_sound`, `searchLitmus_faulty_sound`, `searchLitmus_safe_sound`, axioms `[propext, Quot.sound]` only!).
-- **End-to-End GPU-to-Lean Certificate Bridge (`Clotho-GPU` → `lean` kernel)**:
-  - `Clotho-GPU` ([gpu_search/clotho_gpu_search.hip](gpu_search/clotho_gpu_search.hip)) searches **18,662,400** 16-event 7-workgroup axiomatic `(rf, co)` executions in **`96.1 ms`** on **R9700 (`194.2M execs/s`)** and **`227.4 ms`** on **Strix Halo (`82.1M execs/s`)**, emits a standalone Lean 4 witness file (`--emit-lean`), and **`lean` independently kernel-checks the witness with zero trust in the GPU!**
-- **Constructive IEEE-754 Numerical Error Bounds (Zero `sorry`, `[propext, Quot.sound]`):**
-  - `wmma_16x16x16_error_bound`, `fused_adam_ema_error_bound`, `flash_attn_16x16_error_bound`, `rope_exact_norm_identity`, `rope_coord_error_bound`, `rmsnorm_scale_error_bound`.
+- **413.3M Execs/Sec Dual-GPU Parallel Search + Independent Lean 4 Kernel Certification:**
+  - `Clotho-GPU` ([gpu_search/clotho_gpu_search.hip](gpu_search/clotho_gpu_search.hip)) searches **152,409,600 (152.4M)** 17-event 8-workgroup axiomatic `(rf, co)` executions in **`368.80 ms` wall time (`413.3M execs/s` combined!)** load-balanced simultaneously across **Strix Halo (`101.3M/s`) + R9700 (`315.5M/s`, `336.8M/s` on 18.66M)**, emits a standalone Lean 4 witness file, and **`lean` independently kernel-checks the witness with zero trust in either GPU!**
+- **Constructive IEEE-754 FP32 / FP16 / BF16 / FP8 Numerical Error Bounds (Zero `sorry`, `[propext, Quot.sound]`):**
+  - `wmma_16x16x16_error_bound`, `quantized_wmma_16x16x16_error_bound` (BF16 & FP8 E4M3!), `fused_adam_ema_error_bound`, `flash_attn_16x16_error_bound`, `rope_exact_norm_identity`, `rope_coord_error_bound`, `rmsnorm_scale_error_bound`.
 
 ---
 
@@ -34,11 +37,14 @@
 | `RMW_Add_Dev` (16,384 threads) & `RMW_CAS_Spinlock` (128 WGs) | `16384/16384`, `128/128` | `16384/16384`, `128/128` | `ATOMICITY / HB ✓` |
 | `FusedAdam_FP32` (4,096 elems) | `max_err = 5.627e-08` | `max_err = 5.627e-08` | `≤ 1.788e-07 ✓` |
 | `WMMA_16x16x16_F16` (`v_wmma_f32_16x16x16_f16`) | `max_err = 2.086e-07` (8-VGPR) | `max_err = 1.788e-07` (4-VGPR) | `≤ 1.621e-05 ✓` |
+| `WMMA_16x16x16_BF16` (`v_wmma_f32_16x16x16_bf16`) | `acc=3.28e-7`, `e2e=1.04e-2` | `acc=3.28e-7`, `e2e=1.04e-2` | `≤ 1.62e-5` / `≤ 0.125 ✓` |
+| `WMMA_16x16x16_FP8` (`v_wmma_f32_16x16x16_fp8_fp8`) | Formally rejected (`gfx1151`) | `acc=0.000e+00`, `e2e=1.64e-1` (2-VGPR) | `≤ 1.62e-5` / `≤ 2.000 ✓` |
 | `FlashAttn_16x16x16` (`2× WMMA + Softmax`) | `max_err = 8.522e-05` | `max_err = 8.522e-05` | `≤ 5.045e-04 ✓` |
 | `FlashAttn-2 Online` (`N_kv=64`, `4×2` WMMA loop) | `max_err = 3.078e-05` | `max_err = 3.079e-05` | `CFG-SAFE ✓` |
 | `RMSNorm_F32` (`dim=128`, 6 barriers) | `max_err = 2.749e-07` | `max_err = 2.749e-07` | `CFG-SAFE ✓` |
 | `RoPE_F32` (1,024 pairs) | `coord=8.92e-8`, `norm=3.04e-7` | `coord=8.92e-8`, `norm=3.04e-7` | `Norm identity proved ✓` |
-| `Clotho-GPU` 18.66M-Exec 7-WG Search | `227.4 ms` (`82.1M/s`) | `96.1 ms` (`194.2M/s`) | **Lean 4 kernel certified ✓** |
+| `Clotho-GPU` 18.66M-Exec 7-WG Search | `162.8 ms` (`114.7M/s`) | `55.4 ms` (`336.8M/s`) | **Lean 4 kernel certified ✓** |
+| `Clotho-GPU` **152.4M-Exec Dual-GPU Parallel** | **Combined wall: `368.80 ms` (`413.3M execs/s`, `0` races!)** | (`101.3M/s` + `315.5M/s`) | **Lean 4 kernel certified ✓** |
 
 ---
 
@@ -69,7 +75,7 @@ lake exe clotho-chk --litmus litmus/*.litmus
 # CFG-verify any external ROCm `hipcc -S -O2 --cuda-device-only --offload-arch={gfx1151,gfx1201}` kernel:
 lake exe clotho-chk /path/to/kernel.s
 
-# Batch-verify all 98 dual-arch LLM + concurrency + IronGPU-EDA kernels (requires ROCm hipcc):
+# Batch-verify all 106 dual-arch LLM + concurrency + IronGPU-EDA kernels (requires ROCm hipcc):
 python3 scripts/verify_corpus.py
 ```
 

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <vector>
 #include <chrono>
+#include <thread>
 
 enum MemSpace : uint8_t { SP_GLOBAL = 0, SP_LDS = 1 };
 enum MemOrder : uint8_t { ORD_PLAIN = 0, ORD_RELAXED = 1, ORD_ACQUIRE = 2, ORD_RELEASE = 3, ORD_ACQREL = 4 };
@@ -41,7 +42,7 @@ struct GpuEvent {
 
 struct SearchProblem {
     int n_events;
-    GpuEvent ev[16];
+    GpuEvent ev[18];
     // Enumerator tables (per read: list of valid writer indices; per loc: list of non-init writes)
     int n_reads;
     int read_ev[8];
@@ -69,17 +70,17 @@ __device__ __forceinline__ bool mutually_in_scope(const GpuEvent& a, const GpuEv
     return in_scope(a.scope, a, b) && in_scope(b.scope, b, a);
 }
 
-// Fast 16-node bitmask Warshall transitive closure in VGPRs -> returns true iff ANY cycle exists!
-__device__ __forceinline__ bool warshall_has_cycle(uint16_t adj[16], int n) {
+// Fast 18-node bitmask Warshall transitive closure in 32-bit VGPRs -> returns true iff ANY cycle exists!
+__device__ __forceinline__ bool warshall_has_cycle(uint32_t adj[18], int n) {
     for (int k = 0; k < n; k++) {
-        uint16_t row_k = adj[k];
-        uint16_t bit_k = (uint16_t)(1u << k);
+        uint32_t row_k = adj[k];
+        uint32_t bit_k = 1u << k;
         for (int i = 0; i < n; i++) {
             if (adj[i] & bit_k) adj[i] |= row_k;
         }
     }
     for (int i = 0; i < n; i++) {
-        if (adj[i] & (uint16_t)(1u << i)) return true;
+        if (adj[i] & (1u << i)) return true;
     }
     return false;
 }
@@ -101,23 +102,25 @@ __device__ __forceinline__ void decode_perm(uint64_t perm_idx, int m, int out[6]
 
 __global__ void k_clotho_axiomatic_search(
     SearchProblem prob,
-    uint64_t total_candidates,
+    uint64_t start_offset,
+    uint64_t count_in_slice,
     uint64_t co_radix[4],
     uint64_t* out_admitted_cnt,
     uint64_t* out_race_cnt,
     uint64_t* out_wait_cnt,
     uint64_t* out_first_witness_id)
 {
-    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (gid >= total_candidates) return;
+    uint64_t tid_local = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid_local >= count_in_slice) return;
+    uint64_t gid = start_offset + tid_local;
 
     int n = prob.n_events;
     uint64_t code = gid;
 
     // 1. Decode `rf`: writer index for each read event
-    uint16_t rf_adj[16] = {0};
-    int rf_src[16];
-    for (int i = 0; i < 16; i++) rf_src[i] = -1;
+    uint32_t rf_adj[18] = {0};
+    int rf_src[18];
+    for (int i = 0; i < 18; i++) rf_src[i] = -1;
     for (int ri = 0; ri < prob.n_reads; ri++) {
         int cnt = prob.read_n_srcs[ri];
         int choice = (int)(code % (uint64_t)cnt);
@@ -125,11 +128,11 @@ __global__ void k_clotho_axiomatic_search(
         int r_ev = prob.read_ev[ri];
         int w_ev = prob.read_srcs[ri][choice];
         rf_src[r_ev] = w_ev;
-        rf_adj[w_ev] |= (uint16_t)(1u << r_ev);
+        rf_adj[w_ev] |= (1u << r_ev);
     }
 
     // 2. Decode `co`: total order on writes per location (init always first!)
-    uint16_t co_adj[16] = {0};
+    uint32_t co_adj[18] = {0};
     for (int li = 0; li < prob.n_locs; li++) {
         int m = prob.loc_n_writes[li];
         uint64_t p_idx = code % co_radix[li];
@@ -140,10 +143,10 @@ __global__ void k_clotho_axiomatic_search(
         // init precedes all non-init writes
         for (int a = 0; a < m; a++) {
             int wa = prob.loc_writes[li][ord[a]];
-            if (init_ev >= 0) co_adj[init_ev] |= (uint16_t)(1u << wa);
+            if (init_ev >= 0) co_adj[init_ev] |= (1u << wa);
             for (int b = a + 1; b < m; b++) {
                 int wb = prob.loc_writes[li][ord[b]];
-                co_adj[wa] |= (uint16_t)(1u << wb);
+                co_adj[wa] |= (1u << wb);
             }
         }
     }
@@ -152,23 +155,23 @@ __global__ void k_clotho_axiomatic_search(
     for (int i = 0; i < n; i++) {
         if (prob.ev[i].kind == EV_RMW) {
             int w = rf_src[i];
-            if (w < 0 || !(co_adj[w] & (uint16_t)(1u << i))) return;
+            if (w < 0 || !(co_adj[w] & (1u << i))) return;
             // No w' with w -co-> w' -co-> i
             for (int wp = 0; wp < n; wp++) {
-                if ((co_adj[w] & (uint16_t)(1u << wp)) && (co_adj[wp] & (uint16_t)(1u << i)))
+                if ((co_adj[w] & (1u << wp)) && (co_adj[wp] & (1u << i)))
                     return;
             }
         }
     }
 
     // 4. Build `po`, `sw`, and `hb = (po ∪ sw)+`
-    uint16_t po_adj[16] = {0};
-    uint16_t hb_adj[16] = {0};
+    uint32_t po_adj[18] = {0};
+    uint32_t hb_adj[18] = {0};
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < n; j++) {
             if (prob.ev[i].tid != 0 && prob.ev[i].tid == prob.ev[j].tid && prob.ev[i].poIdx < prob.ev[j].poIdx) {
-                po_adj[i] |= (uint16_t)(1u << j);
-                hb_adj[i] |= (uint16_t)(1u << j);
+                po_adj[i] |= (1u << j);
+                hb_adj[i] |= (1u << j);
             }
         }
     }
@@ -179,18 +182,18 @@ __global__ void k_clotho_axiomatic_search(
             const GpuEvent& b = prob.ev[j];
             bool b_acq = (b.order == ORD_ACQUIRE || b.order == ORD_ACQREL);
             // Direct Release -> Acquire via rf
-            if ((rf_adj[i] & (uint16_t)(1u << j)) && a_rel && b_acq &&
+            if ((rf_adj[i] & (1u << j)) && a_rel && b_acq &&
                 a.waitDrained && b.waitDrained && mutually_in_scope(a, b)) {
-                hb_adj[i] |= (uint16_t)(1u << j);
+                hb_adj[i] |= (1u << j);
             }
             // Fence-mediated Release -> Acquire
             if (a.kind == EV_FENCE && a_rel && a.waitDrained &&
                 b.kind == EV_FENCE && b_acq && b.waitDrained && mutually_in_scope(a, b)) {
                 for (int w = 0; w < n; w++) {
-                    if (po_adj[i] & (uint16_t)(1u << w)) {
+                    if (po_adj[i] & (1u << w)) {
                         for (int r = 0; r < n; r++) {
-                            if ((rf_adj[w] & (uint16_t)(1u << r)) && (po_adj[r] & (uint16_t)(1u << j))) {
-                                hb_adj[i] |= (uint16_t)(1u << j);
+                            if ((rf_adj[w] & (1u << r)) && (po_adj[r] & (1u << j))) {
+                                hb_adj[i] |= (1u << j);
                             }
                         }
                     }
@@ -199,27 +202,27 @@ __global__ void k_clotho_axiomatic_search(
             // Split barrier sync within same CU
             if (a.kind == EV_BAR_SIG && b.kind == EV_BAR_WAIT &&
                 a.waitDrained && b.waitDrained && in_scope(SC_CU, a, b)) {
-                hb_adj[i] |= (uint16_t)(1u << j);
+                hb_adj[i] |= (1u << j);
             }
         }
     }
     if (warshall_has_cycle(hb_adj, n)) return;
 
     // 5. Build `fr = (rf^-1 ; co) \ id` and check SC-per-location acyclicity
-    uint16_t coh_adj[16] = {0};
-    uint16_t nta_adj[16] = {0};
+    uint32_t coh_adj[18] = {0};
+    uint32_t nta_adj[18] = {0};
     for (int i = 0; i < n; i++) {
         nta_adj[i] = hb_adj[i] | rf_adj[i];
         coh_adj[i] = rf_adj[i] | co_adj[i];
         for (int j = 0; j < n; j++) {
-            if ((hb_adj[i] & (uint16_t)(1u << j)) &&
+            if ((hb_adj[i] & (1u << j)) &&
                 prob.ev[i].space == prob.ev[j].space && prob.ev[i].addr == prob.ev[j].addr) {
-                coh_adj[i] |= (uint16_t)(1u << j);
+                coh_adj[i] |= (1u << j);
             }
         }
         int w = rf_src[i];
         if (w >= 0) {
-            coh_adj[i] |= (uint16_t)(co_adj[w] & ~(uint16_t)(1u << i)); // fr excluding self!
+            coh_adj[i] |= (co_adj[w] & ~(1u << i)); // fr excluding self!
         }
     }
     if (warshall_has_cycle(coh_adj, n)) return;
@@ -247,7 +250,7 @@ __global__ void k_clotho_axiomatic_search(
             bool b_w  = (b.kind == EV_WRITE || b.kind == EV_RMW);
             if (b.tid == 0 || a.tid == b.tid || !b_rw || !(a_w || b_w)) continue;
             if (a.space != b.space || a.addr != b.addr) continue;
-            if ((hb_adj[i] & (uint16_t)(1u << j)) || (hb_adj[j] & (uint16_t)(1u << i))) continue;
+            if ((hb_adj[i] & (1u << j)) || (hb_adj[j] & (1u << i))) continue;
             bool both_atomic = (a.order != ORD_PLAIN) && (b.order != ORD_PLAIN);
             if (!both_atomic || !mutually_in_scope(a, b)) {
                 race = true;
@@ -293,7 +296,7 @@ static void emit_lean_witness(const char* path, const char* label, const SearchP
     FILE* f = fopen(path, "w");
     if (!f) return;
     uint64_t code = wit_id;
-    int rf_src[16]; for (int i = 0; i < 16; i++) rf_src[i] = -1;
+    int rf_src[18]; for (int i = 0; i < 18; i++) rf_src[i] = -1;
     std::vector<std::pair<int,int>> rf_pairs, co_pairs;
     for (int ri = 0; ri < prob.n_reads; ri++) {
         int cnt = prob.read_n_srcs[ri];
@@ -403,7 +406,7 @@ static void run_problem(const char* name, SearchProblem& prob, int dev, const ch
     (void)hipEventRecord(t0);
     dim3 blk(256);
     dim3 grd((unsigned int)((total + 255) / 256));
-    hipLaunchKernelGGL(k_clotho_axiomatic_search, grd, blk, 0, 0, prob, total, d_rad, d_adm, d_race, d_wait, d_wit);
+    hipLaunchKernelGGL(k_clotho_axiomatic_search, grd, blk, 0, 0, prob, 0ULL, total, d_rad, d_adm, d_race, d_wait, d_wit);
     (void)hipEventRecord(t1);
     (void)hipEventSynchronize(t1);
     float ms = 0.0f;
@@ -528,6 +531,122 @@ int main() {
                         (dev == 1) ? "/tmp/GpuWitnessRace.lean" : nullptr);
         }
         printf("\n");
+    }
+
+    // =========================================================================
+    // DUAL-GPU PARALLEL FORMAL SEARCH: 152,409,600 (152.4M) 17-Event Executions
+    // Load-balanced simultaneously across GPU #0 (Strix Halo gfx1151, 30%)
+    // and GPU #1 (R9700 gfx1201, 70%) + Lean 4 Kernel Witness Certification!
+    // =========================================================================
+    if (count >= 2) {
+        SearchProblem p{};
+        p.n_events = 17;
+        p.ev[0]  = mkEv(0, 0, 0, 0, ORD_PLAIN, SC_DEV, EV_INIT, 0);
+        p.ev[1]  = mkEv(0, 1, 0, 1, ORD_PLAIN, SC_DEV, EV_INIT, 0);
+        // 5 WGs writing both X and Y + 1 extra WG writing X (6 writes to X, 5 writes to Y!)
+        p.ev[2]  = mkEv(1, 0, 0, 0, ORD_RELEASE, SC_DEV, EV_WRITE, 1);
+        p.ev[3]  = mkEv(1, 1, 0, 1, ORD_RELEASE, SC_DEV, EV_WRITE, 1);
+        p.ev[4]  = mkEv(2, 0, 1, 0, ORD_RELEASE, SC_DEV, EV_WRITE, 2);
+        p.ev[5]  = mkEv(2, 1, 1, 1, ORD_RELEASE, SC_DEV, EV_WRITE, 2);
+        p.ev[6]  = mkEv(3, 0, 2, 0, ORD_RELEASE, SC_DEV, EV_WRITE, 3);
+        p.ev[7]  = mkEv(3, 1, 2, 1, ORD_RELEASE, SC_DEV, EV_WRITE, 3);
+        p.ev[8]  = mkEv(4, 0, 3, 0, ORD_RELEASE, SC_DEV, EV_WRITE, 4);
+        p.ev[9]  = mkEv(4, 1, 3, 1, ORD_RELEASE, SC_DEV, EV_WRITE, 4);
+        p.ev[10] = mkEv(5, 0, 4, 0, ORD_RELEASE, SC_DEV, EV_WRITE, 5);
+        p.ev[11] = mkEv(5, 1, 4, 1, ORD_RELEASE, SC_DEV, EV_WRITE, 5);
+        p.ev[12] = mkEv(6, 0, 5, 0, ORD_RELEASE, SC_DEV, EV_WRITE, 6);
+        // 2 reader WGs reading X,Y (6! * 5! * 7^2 * 6^2 = 152,409,600 candidate executions!)
+        p.ev[13] = mkEv(7, 0, 6, 0, ORD_ACQUIRE, SC_DEV, EV_READ);
+        p.ev[14] = mkEv(7, 1, 6, 1, ORD_ACQUIRE, SC_DEV, EV_READ);
+        p.ev[15] = mkEv(8, 0, 7, 1, ORD_ACQUIRE, SC_DEV, EV_READ);
+        p.ev[16] = mkEv(8, 1, 7, 0, ORD_ACQUIRE, SC_DEV, EV_READ);
+
+        p.n_reads = 0;
+        uint64_t total = 1;
+        for (int i = 0; i < p.n_events; i++) {
+            if (p.ev[i].kind == EV_READ || p.ev[i].kind == EV_RMW) {
+                int ri = p.n_reads++;
+                p.read_ev[ri] = i; p.read_n_srcs[ri] = 0;
+                for (int w = 0; w < p.n_events; w++) {
+                    if ((p.ev[w].kind == EV_INIT || p.ev[w].kind == EV_WRITE || p.ev[w].kind == EV_RMW) &&
+                        p.ev[w].space == p.ev[i].space && p.ev[w].addr == p.ev[i].addr) {
+                        p.read_srcs[ri][p.read_n_srcs[ri]++] = w;
+                    }
+                }
+                total *= (uint64_t)p.read_n_srcs[ri];
+            }
+        }
+        p.n_locs = 0;
+        uint64_t co_radix[4] = {1, 1, 1, 1};
+        for (int addr = 0; addr < 4; addr++) {
+            int init_ev = -1, nw = 0, wlist[6];
+            for (int i = 0; i < p.n_events; i++) {
+                if (p.ev[i].addr == addr) {
+                    if (p.ev[i].kind == EV_INIT) init_ev = i;
+                    else if (p.ev[i].kind == EV_WRITE || p.ev[i].kind == EV_RMW) wlist[nw++] = i;
+                }
+            }
+            if (nw > 0) {
+                int li = p.n_locs++;
+                p.loc_init[li] = init_ev; p.loc_n_writes[li] = nw;
+                for (int k = 0; k < nw; k++) p.loc_writes[li][k] = wlist[k];
+                co_radix[li] = fact64(nw);
+                total *= co_radix[li];
+            }
+        }
+
+        // Dynamic split: 24% on Strix Halo (GPU #0), 76% on R9700 (GPU #1) matching 101:315 throughput ratio
+        uint64_t slice0 = (total * 24ULL) / 100ULL;
+        uint64_t slice1 = total - slice0;
+        uint64_t adm[2] = {0, 0}, race[2] = {0, 0}, wit[2] = {UINT64_MAX, UINT64_MAX};
+        float dev_ms[2] = {0.0f, 0.0f};
+
+        auto t_wall0 = std::chrono::steady_clock::now();
+        auto worker = [&](int dev, uint64_t off, uint64_t cnt) {
+            (void)hipSetDevice(dev);
+            uint64_t *d_rad, *d_adm, *d_race, *d_wait, *d_wit;
+            (void)hipMalloc(&d_rad, 32); (void)hipMalloc(&d_adm, 8); (void)hipMalloc(&d_race, 8);
+            (void)hipMalloc(&d_wait, 8); (void)hipMalloc(&d_wit, 8);
+            uint64_t zero = 0, maxu = UINT64_MAX;
+            (void)hipMemcpy(d_rad, co_radix, 32, hipMemcpyHostToDevice);
+            (void)hipMemcpy(d_adm, &zero, 8, hipMemcpyHostToDevice);
+            (void)hipMemcpy(d_race, &zero, 8, hipMemcpyHostToDevice);
+            (void)hipMemcpy(d_wait, &zero, 8, hipMemcpyHostToDevice);
+            (void)hipMemcpy(d_wit, &maxu, 8, hipMemcpyHostToDevice);
+            hipEvent_t e0, e1; (void)hipEventCreate(&e0); (void)hipEventCreate(&e1);
+            (void)hipEventRecord(e0);
+            dim3 blk(256);
+            dim3 grd((unsigned int)((cnt + 255) / 256));
+            hipLaunchKernelGGL(k_clotho_axiomatic_search, grd, blk, 0, 0, p, off, cnt, d_rad, d_adm, d_race, d_wait, d_wit);
+            (void)hipEventRecord(e1); (void)hipEventSynchronize(e1);
+            (void)hipEventElapsedTime(&dev_ms[dev], e0, e1);
+            (void)hipMemcpy(&adm[dev], d_adm, 8, hipMemcpyDeviceToHost);
+            (void)hipMemcpy(&race[dev], d_race, 8, hipMemcpyDeviceToHost);
+            (void)hipMemcpy(&wit[dev], d_wit, 8, hipMemcpyDeviceToHost);
+            (void)hipEventDestroy(e0); (void)hipEventDestroy(e1);
+            (void)hipFree(d_rad); (void)hipFree(d_adm); (void)hipFree(d_race); (void)hipFree(d_wait); (void)hipFree(d_wit);
+        };
+        std::thread th0(worker, 0, 0ULL, slice0);
+        std::thread th1(worker, 1, slice0, slice1);
+        th0.join(); th1.join();
+        double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_wall0).count();
+        uint64_t tot_adm = adm[0] + adm[1], tot_race = race[0] + race[1];
+        uint64_t best_wit = (wit[0] < wit[1]) ? wit[0] : wit[1];
+        printf("============================================================================================================\n");
+        printf("  DUAL-GPU PARALLEL SEARCH (Strix Halo gfx1151 + R9700 gfx1201 SIMULTANEOUSLY!)\n");
+        printf("  152.4M-Exec 8WG Coherence (17ev) | total=%llu execs in %.2f ms wall (%.1f M execs/s combined!)\n",
+               (unsigned long long)total, wall_ms, (double)total / (wall_ms * 1e3));
+        printf("    GPU #0 (Strix Halo 24%%): %llu execs in %.2f ms (%.1f M/s) | adm=%llu\n",
+               (unsigned long long)slice0, dev_ms[0], (double)slice0 / (dev_ms[0] * 1e3), (unsigned long long)adm[0]);
+        printf("    GPU #1 (R9700      76%%): %llu execs in %.2f ms (%.1f M/s) | adm=%llu\n",
+               (unsigned long long)slice1, dev_ms[1], (double)slice1 / (dev_ms[1] * 1e3), (unsigned long long)adm[1]);
+        printf("    MERGED RESULT: admitted=%llu | data_races=%llu -> %s\n",
+               (unsigned long long)tot_adm, (unsigned long long)tot_race,
+               (tot_race == 0) ? "ALL 152.4M EXECUTIONS RACE-FREE ✓" : "DATA RACE FOUND ✗");
+        printf("============================================================================================================\n");
+        if (best_wit != UINT64_MAX) {
+            emit_lean_witness("/tmp/GpuWitness152M.lean", "152.4M-Exec 8WG Dual-GPU Coherence", p, co_radix, best_wit, tot_race > 0);
+        }
     }
     return 0;
 }

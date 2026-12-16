@@ -13,11 +13,14 @@ open Clotho.Proofs
 #print axioms Clotho.Search.searchLitmus_forbidden_sound
 #print axioms Clotho.Search.searchLitmus_faulty_sound
 #print axioms Clotho.FloatBound.wmma_16x16x16_error_bound
+#print axioms Clotho.FloatBound.quantized_wmma_16x16x16_error_bound
 #print axioms Clotho.FloatBound.fused_adam_ema_error_bound
 #print axioms Clotho.FlashAttnBound.flash_attn_16x16_error_bound
 #print axioms Clotho.NormBound.rope_exact_norm_identity
 #print axioms Clotho.NormBound.rope_coord_error_bound
 #print axioms Clotho.NormBound.rmsnorm_scale_error_bound
+#print axioms Clotho.CFG.fifoJoin_drain_sound_left
+#print axioms Clotho.CFG.fifoJoin_drain_sound_right
 #print axioms Clotho.CFG.absJoin_preserves_execDiv_left
 #print axioms Clotho.Proofs.disjoint_linear_stores
 
@@ -46,13 +49,13 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | "--litmus" :: litmusFiles =>
     IO.println "========================================================================="
-    IO.println "  Clotho v2.5 — Certified Plain-Text .litmus Corpus Checker (Lean 4)"
+    IO.println "  Clotho v3.0 — Certified Plain-Text .litmus Corpus Checker (Lean 4)"
     IO.println "========================================================================="
     return (← runLitmusFiles litmusFiles)
   | _ => pure ()
 
   IO.println "========================================================================="
-  IO.println "  Clotho v2.5 — Dual-Arch CFG-Fixpoint Formal GPU Verifier in Lean 4"
+  IO.println "  Clotho v3.0 — Dual-Arch CFG-Fixpoint Formal GPU Verifier in Lean 4"
   IO.println "  Targets: AMD RDNA 3.5 (gfx1151 Strix Halo) & RDNA 4 (gfx1201 R9700)"
   IO.println "========================================================================="
   IO.println ""

@@ -58,6 +58,7 @@ inductive SpecialReg where
   | vccLo   -- Wave32 vector condition code / carry mask (32-bit)
   | scc     -- Scalar condition code (1-bit)
   | ttmp9   -- Workgroup ID X (on gfx1201 AMDHSA)
+  | m0      -- Memory / indirect VGPR indexing register (`m0`)
   | null    -- Discard / zero sink
   | off     -- Zero offset sentinel in global_load/store
   deriving DecidableEq, Repr, BEq, Inhabited
@@ -199,6 +200,7 @@ inductive Inst where
   -- RDNA 3.5 / RDNA 4 Wave32 Matrix Core (WMMA 16×16×16)
   | vWmmaF32F16   (dst a b c : Operand)
   | vWmmaF32BF16  (dst a b c : Operand)
+  | vWmmaF32FP8   (dst a b c : Operand)   -- RDNA 4 (gfx1201) exclusive native FP8/BF8 Matrix Core (2-VGPR inputs)
 
   -- Global Vector Memory (VMEM, tracked by `vmcnt`/`vscnt` on gfx1151, `loadcnt`/`storecnt` on gfx1201)
   | globalLoad    (w : MemWidth) (dst addr saddr : Operand) (offset : Int) (scope : Scope)

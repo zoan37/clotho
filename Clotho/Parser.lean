@@ -52,6 +52,7 @@ partial def parseOperand (raw : String) : Except String Operand :=
   else if s == "vcc_lo" || s == "vcc" then .ok (.special .vccLo)
   else if s == "scc" then .ok (.special .scc)
   else if s == "ttmp9" || s.startsWith "ttmp" then .ok (.special .ttmp9)
+  else if s == "m0" then .ok (.special .m0)
   else if s == "null" then .ok (.special .null)
   else if s == "off" then .ok (.special .off)
   else if s.startsWith "|" && s.endsWith "|" && s.length > 2 then
@@ -249,6 +250,11 @@ def parseValu? (mnem : String) (args : List String) : Except String (Option Inst
     return some (.vWmmaF32F16 (← parseOperand d) (← parseOperand a) (← parseOperand b) (← parseOperand c))
   | "v_wmma_f32_16x16x16_bf16", [d, a, b, c] =>
     return some (.vWmmaF32BF16 (← parseOperand d) (← parseOperand a) (← parseOperand b) (← parseOperand c))
+  | "v_wmma_f32_16x16x16_fp8_fp8", [d, a, b, c]
+  | "v_wmma_f32_16x16x16_bf8_bf8", [d, a, b, c]
+  | "v_wmma_f32_16x16x16_fp8_bf8", [d, a, b, c]
+  | "v_wmma_f32_16x16x16_bf8_fp8", [d, a, b, c] =>
+    return some (.vWmmaF32FP8 (← parseOperand d) (← parseOperand a) (← parseOperand b) (← parseOperand c))
   | _, _ => return none
 
 def parseMem? (mnem : String) (args mods : List String) : Except String (Option Inst) := do

@@ -105,6 +105,150 @@ def fifoJoin (a b : List (List Nat)) : List (List Nat) :=
   let joined := (fifoJoinRev a.reverse b.reverse).reverse
   if joined.length ≤ 64 then joined else joined.drop (joined.length - 64)
 
+/-!
+  ### Zero-`sorry` Hardware FIFO Lattice Soundness Theorems (`[propext, Quot.sound]`)
+
+  We prove the exact fundamental soundness theorem of right-aligned FIFO join under
+  **arbitrary partial hardware wait-counter drains** (`s_wait_loadcnt k`, `s_wait_kmcnt k`,
+  `s_wait_dscnt k`, `s_waitcnt vmcnt(k) lgkmcnt(k)`):
+
+  > For ANY two incoming hardware FIFOs `a, b` (of length ≤ 64, the RDNA 3.5/4 counter width)
+  > and ANY partial drain threshold `k : Nat`, if a register `r` is still pending after
+  > draining `a` (`r ∈ fifoRegs (drainFifo a k)`), then `r` is GUARANTEED to remain pending
+  > after draining `fifoJoin a b` (`r ∈ fifoRegs (drainFifo (fifoJoin a b) k)`), and
+  > symmetrically for `b`!
+-/
+
+theorem fifoJoinRev_length (a b : List (List Nat)) :
+    (fifoJoinRev a b).length = max a.length b.length := by
+  induction a generalizing b with
+  | nil =>
+    cases b <;> simp [fifoJoinRev]
+  | cons x xs ih =>
+    cases b with
+    | nil => simp [fifoJoinRev]
+    | cons y ys =>
+      simp only [fifoJoinRev, List.length_cons, ih]
+      omega
+
+theorem fifoJoinRev_take (a b : List (List Nat)) (k : Nat) :
+    (fifoJoinRev a b).take k = fifoJoinRev (a.take k) (b.take k) := by
+  induction k generalizing a b with
+  | zero => simp [fifoJoinRev]
+  | succ k ih =>
+    cases a with
+    | nil => simp [fifoJoinRev]
+    | cons x xs =>
+      cases b with
+      | nil => simp [fifoJoinRev]
+      | cons y ys =>
+        simp only [fifoJoinRev, List.take_succ_cons, ih]
+
+theorem mem_fifoRegs_foldl (acc : List Nat) (q : List (List Nat)) (r : Nat) :
+    r ∈ q.foldl (fun a regs => a ++ regs) acc ↔ r ∈ acc ∨ ∃ s ∈ q, r ∈ s := by
+  induction q generalizing acc with
+  | nil => simp
+  | cons s qs ih =>
+    simp only [List.foldl_cons, ih, List.mem_append, List.mem_cons]
+    constructor
+    · intro h
+      rcases h with (hacc | hs) | ⟨t, ht, hrt⟩
+      · exact Or.inl hacc
+      · exact Or.inr ⟨s, Or.inl rfl, hs⟩
+      · exact Or.inr ⟨t, Or.inr ht, hrt⟩
+    · intro h
+      rcases h with hacc | ⟨t, rfl | ht, hrt⟩
+      · exact Or.inl (Or.inl hacc)
+      · exact Or.inl (Or.inr hrt)
+      · exact Or.inr ⟨t, ht, hrt⟩
+
+theorem mem_fifoRegs_iff (q : List (List Nat)) (r : Nat) :
+    r ∈ fifoRegs q ↔ ∃ s ∈ q, r ∈ s := by
+  unfold fifoRegs
+  rw [mem_fifoRegs_foldl]
+  simp
+
+theorem fifoJoinRev_preserves_left (a b : List (List Nat)) (r : Nat)
+    (h : ∃ s ∈ a, r ∈ s) : ∃ s' ∈ fifoJoinRev a b, r ∈ s' := by
+  induction a generalizing b with
+  | nil =>
+    rcases h with ⟨_, hmem, _⟩
+    cases hmem
+  | cons x xs ih =>
+    rcases h with ⟨s, hs, hrs⟩
+    cases b with
+    | nil =>
+      exact ⟨s, hs, hrs⟩
+    | cons y ys =>
+      simp only [fifoJoinRev, List.mem_cons] at *
+      rcases hs with rfl | hxs
+      · exact ⟨regUnion s y, Or.inl rfl, mem_regUnion_left s y r hrs⟩
+      · rcases ih ys ⟨s, hxs, hrs⟩ with ⟨s', hs', hrs'⟩
+        exact ⟨s', Or.inr hs', hrs'⟩
+
+theorem fifoJoinRev_preserves_right (a b : List (List Nat)) (r : Nat)
+    (h : ∃ s ∈ b, r ∈ s) : ∃ s' ∈ fifoJoinRev a b, r ∈ s' := by
+  induction a generalizing b with
+  | nil =>
+    simpa [fifoJoinRev] using h
+  | cons x xs ih =>
+    cases b with
+    | nil =>
+      rcases h with ⟨_, hmem, _⟩
+      cases hmem
+    | cons y ys =>
+      rcases h with ⟨s, hs, hrs⟩
+      simp only [fifoJoinRev, List.mem_cons] at *
+      rcases hs with rfl | hys
+      · exact ⟨regUnion x s, Or.inl rfl, mem_regUnion_right x s r hrs⟩
+      · rcases ih ys ⟨s, hys, hrs⟩ with ⟨s', hs', hrs'⟩
+        exact ⟨s', Or.inr hs', hrs'⟩
+
+theorem drainFifo_eq_reverse_take {α : Type} (q : List α) (k : Nat) :
+    drainFifo q k = (q.reverse.take k).reverse := by
+  unfold drainFifo
+  rw [List.reverse_take]
+  by_cases h : q.length ≤ k
+  · have hsub : q.length - k = 0 := Nat.sub_eq_zero_of_le h
+    simp [h, hsub]
+  · simp [h]
+
+theorem fifoJoin_drain_sound_left (a b : List (List Nat)) (k r : Nat)
+    (ha : a.length ≤ 64) (hb : b.length ≤ 64)
+    (hr : r ∈ fifoRegs (drainFifo a k)) :
+    r ∈ fifoRegs (drainFifo (fifoJoin a b) k) := by
+  have hlen : (fifoJoinRev a.reverse b.reverse).reverse.length ≤ 64 := by
+    rw [List.length_reverse, fifoJoinRev_length, List.length_reverse, List.length_reverse]
+    omega
+  have hjoin : fifoJoin a b = (fifoJoinRev a.reverse b.reverse).reverse := by
+    unfold fifoJoin
+    dsimp only
+    rw [if_pos hlen]
+  rw [hjoin, drainFifo_eq_reverse_take, List.reverse_reverse, fifoJoinRev_take, mem_fifoRegs_iff]
+  rw [drainFifo_eq_reverse_take, mem_fifoRegs_iff] at hr
+  rcases hr with ⟨s, hs, hrs⟩
+  have hs' : s ∈ a.reverse.take k := List.mem_reverse.mp hs
+  rcases fifoJoinRev_preserves_left (a.reverse.take k) (b.reverse.take k) r ⟨s, hs', hrs⟩ with ⟨t, ht, hrt⟩
+  exact ⟨t, List.mem_reverse.mpr ht, hrt⟩
+
+theorem fifoJoin_drain_sound_right (a b : List (List Nat)) (k r : Nat)
+    (ha : a.length ≤ 64) (hb : b.length ≤ 64)
+    (hr : r ∈ fifoRegs (drainFifo b k)) :
+    r ∈ fifoRegs (drainFifo (fifoJoin a b) k) := by
+  have hlen : (fifoJoinRev a.reverse b.reverse).reverse.length ≤ 64 := by
+    rw [List.length_reverse, fifoJoinRev_length, List.length_reverse, List.length_reverse]
+    omega
+  have hjoin : fifoJoin a b = (fifoJoinRev a.reverse b.reverse).reverse := by
+    unfold fifoJoin
+    dsimp only
+    rw [if_pos hlen]
+  rw [hjoin, drainFifo_eq_reverse_take, List.reverse_reverse, fifoJoinRev_take, mem_fifoRegs_iff]
+  rw [drainFifo_eq_reverse_take, mem_fifoRegs_iff] at hr
+  rcases hr with ⟨s, hs, hrs⟩
+  have hs' : s ∈ b.reverse.take k := List.mem_reverse.mp hs
+  rcases fifoJoinRev_preserves_right (a.reverse.take k) (b.reverse.take k) r ⟨s, hs', hrs⟩ with ⟨t, ht, hrt⟩
+  exact ⟨t, List.mem_reverse.mpr ht, hrt⟩
+
 /-- Abstract domain at each program point `pc` in the CFG. -/
 structure AbsState where
   reachable : Bool := false
@@ -308,6 +452,8 @@ def verifyKernelCFG (k : Kernel) (maxIters : Nat := 256) : CFGReport := Id.run d
         if st.execDiv then barDiv := pc :: barDiv
       | .vWmmaF32F16 dst a b _ | .vWmmaF32BF16 dst a b _ =>
         if !wmmaWidthOk arch dst a b then wmmaErr := pc :: wmmaErr
+      | .vWmmaF32FP8 dst a b _ =>
+        if !wmmaFP8WidthOk arch dst a b then wmmaErr := pc :: wmmaErr
       | _ => pure ()
 
   let ok := kmHaz.isEmpty && ldHaz.isEmpty && dsHaz.isEmpty && wawHaz.isEmpty &&

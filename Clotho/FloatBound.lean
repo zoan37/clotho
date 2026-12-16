@@ -146,4 +146,80 @@ theorem fused_adam_ema_error_bound
   rw [Int.mul_add, Int.mul_add] at hmul
   omega
 
+/-!
+  ### RDNA 3.5 / RDNA 4 Quantized Matrix Core Bounds: BF16 (`ε = 2^-8`) & FP8 E4M3 (`ε = 2^-4`)
+
+  When FP32 inputs `a_j, b_j` (with `|a_j|, |b_j| ≤ M`) are quantized to BF16 (`v_wmma_f32_16x16x16_bf16`)
+  or RDNA 4 native FP8 E4M3 (`v_wmma_f32_16x16x16_fp8_fp8`) with per-element quantization error
+  `|a_q - a| ≤ δ_q`, `|b_q - b| ≤ δ_q` (and `|a_q| ≤ M`), each product satisfies:
+    `|a_q * b_q - a * b| ≤ |a_q| * |b_q - b| + |b| * |a_q - a| ≤ 2 * M * δ_q`!
+  Combining 16 quantized products with the FP32 WMMA accumulation bound gives the exact total
+  end-to-end error theorem (`quantized_wmma_error_bound`) for BF16 and FP8 Matrix Cores!
+-/
+
+theorem iabs_mul (x y : Int) : iabs (x * y) = iabs x * iabs y := by
+  unfold iabs
+  by_cases hx : 0 ≤ x <;> by_cases hy : 0 ≤ y
+  · have hxy : 0 ≤ x * y := Int.mul_nonneg hx hy
+    simp [hx, hy, hxy]
+  · have hyn : y < 0 := by omega
+    by_cases hx0 : x = 0
+    · subst hx0; simp
+    · have hxp : 0 < x := by omega
+      have hxy : ¬ (0 ≤ x * y) := by
+        have := Int.mul_neg_of_pos_of_neg hxp hyn; omega
+      simp [hx, hy, hxy, Int.mul_neg]
+  · have hxn : x < 0 := by omega
+    by_cases hy0 : y = 0
+    · subst hy0; simp
+    · have hyp : 0 < y := by omega
+      have hxy : ¬ (0 ≤ x * y) := by
+        have := Int.mul_neg_of_neg_of_pos hxn hyp; omega
+      simp [hx, hy, hxy, Int.neg_mul]
+  · have hxn : x < 0 := by omega
+    have hyn : y < 0 := by omega
+    have hxy : 0 ≤ x * y := Int.le_of_lt (Int.mul_pos_of_neg_of_neg hxn hyn)
+    simp [hx, hy, hxy, Int.neg_mul_neg]
+
+theorem quantized_prod_error_bound
+    (a b aq bq M dq : Int)
+    (haq : iabs aq ≤ M) (hb : iabs b ≤ M)
+    (hea : iabs (aq - a) ≤ dq) (heb : iabs (bq - b) ≤ dq) :
+    iabs (aq * bq - a * b) ≤ 2 * M * dq := by
+  have hsplit : aq * bq - a * b = aq * (bq - b) + (aq - a) * b := by
+    rw [Int.mul_sub, Int.sub_mul]; omega
+  rw [hsplit]
+  have h1 := iabs_add_le (aq * (bq - b)) ((aq - a) * b)
+  rw [iabs_mul, iabs_mul] at h1
+  have hdq0 : 0 ≤ dq := Int.le_trans (iabs_nonneg _) hea
+  have hM0  : 0 ≤ M  := Int.le_trans (iabs_nonneg _) hb
+  have hm1 : iabs aq * iabs (bq - b) ≤ M * dq :=
+    Int.le_trans (Int.mul_le_mul_of_nonneg_left heb (iabs_nonneg _))
+                 (Int.mul_le_mul_of_nonneg_right haq hdq0)
+  have hm2 : iabs (aq - a) * iabs b ≤ dq * M :=
+    Int.le_trans (Int.mul_le_mul_of_nonneg_left hb (iabs_nonneg _))
+                 (Int.mul_le_mul_of_nonneg_right hea hM0)
+  have hcomm : dq * M = M * dq := Int.mul_comm dq M
+  have h2M : 2 * M * dq = M * dq + M * dq := by
+    rw [Int.mul_assoc]; omega
+  omega
+
+/--
+  Theorem 5 (End-to-End Quantized BF16 / FP8 WMMA 16×16×16 Total Error Bound):
+  Combines input quantization error (`|exactQ - exactReal| ≤ 16 * (2 * M * dq)`) with
+  the 16-step FP32 WMMA accumulation bound (`U32_DEN * |yWmma - exactQ| ≤ 16 * B_step`)!
+-/
+theorem quantized_wmma_16x16x16_error_bound
+    (yWmma exactQ exactReal B_step M dq : Int)
+    (hwmma : WmmaTrace B_step yWmma exactQ 16)
+    (hquant : iabs (exactQ - exactReal) ≤ 16 * (2 * M * dq)) :
+    U32_DEN * iabs (yWmma - exactReal) ≤ 16 * B_step + U32_DEN * (16 * (2 * M * dq)) := by
+  have hacc := wmma_16x16x16_error_bound B_step yWmma exactQ hwmma
+  have htri := iabs_sub_triangle yWmma exactQ exactReal
+  have hpos : 0 ≤ U32_DEN := by decide
+  have hmul := Int.mul_le_mul_of_nonneg_left htri hpos
+  rw [Int.mul_add] at hmul
+  have hqmul := Int.mul_le_mul_of_nonneg_left hquant hpos
+  omega
+
 end Clotho.FloatBound

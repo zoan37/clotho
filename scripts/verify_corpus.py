@@ -19,8 +19,9 @@ CLOTHO_BIN = os.path.join(CLOTHO_ROOT, ".lake/build/bin/clotho-chk")
 HIPCC = "/opt/rocm/bin/hipcc"
 
 TARGETS = [
-    # LLM & Matrix-Core Suite (FlashAttention-2 Online loop, RMSNorm, RoPE, SwiGLU, FlashAttn-1)
+    # LLM & Matrix-Core Suite (FlashAttention-2 Online loop, RMSNorm, RoPE, SwiGLU, FlashAttn-1, BF16/FP8 WMMA)
     (os.path.join(CLOTHO_ROOT, "hardware/llm_kernels.hip"),         []),
+    (os.path.join(CLOTHO_ROOT, "hardware/wmma_bf16_fp8.hip"),       []),
     (os.path.join(CLOTHO_ROOT, "hardware/flash_attn_tile.hip"),     []),
     (os.path.join(CLOTHO_ROOT, "hardware/amd_dual_litmus.hip"),     []),
     (os.path.join(CLOTHO_ROOT, "hardware/amd_litmus_stress.hip"),   []),
