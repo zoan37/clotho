@@ -8,10 +8,10 @@
 
 ---
 
-## Headline Results (Clotho v4.0)
+## Headline Results (Clotho v4.5)
 
-- **Zero-Assembler-Trust RDNA 4 HSACO ELF64 Binary Machine-Code Decoder ([Clotho/ElfDecode.lean](Clotho/ElfDecode.lean)):**
-  - Directly parses raw `hipcc --genco --offload-arch=gfx1201` `.hsaco` / ELF64 GPU executables (locating embedded `EM_AMDGPU=224` ELF64 inside Clang offload bundles, slicing `.text` via `.symtab`), decodes exact 32/64/96-bit RDNA 4 binary opcodes (SOPP waits, `s_barrier_signal/wait`, 64-bit SMEM/DS/VOPD/VOP3P WMMA, 96-bit VFLAT + hardware memory scope bits `[19:18]`), and audits **`19 / 19` real compiled RDNA 4 `.hsaco` kernels `BIN-SAFE ✓`** (bit-exact instruction-count parity with `llvm-objdump` up to `13.5 KB` / `2,019` ops!) — removing `llvm-mc` and text assembly from the Trusted Computing Base!
+- **Zero-Assembler-Trust Dual-Arch RDNA 3.5 (`gfx1151`) & RDNA 4 (`gfx1201`) HSACO ELF64 Binary Verifier ([Clotho/ElfDecode.lean](Clotho/ElfDecode.lean)):**
+  - Directly parses raw `hipcc --genco --offload-arch={gfx1151,gfx1201}` `.hsaco` / ELF64 GPU executables (auto-detecting `gfx1151` `e_flags=0x4A` vs `gfx1201` `e_flags=0x4E`, slicing `.text` via `.symtab`), decodes exact 32/64/96-bit machine opcodes (SOPP waits, `s_barrier` / `s_barrier_signal/wait`, 64-bit `0xDC` vs 96-bit `0xEE` VMEM + hardware memory-scope bits `[19:18]`, VOPD, WMMA, and binary PC-relative loop back-edges!), backed by zero-`sorry` bitfield round-trip proofs (`gfx12Scope_roundtrip`, `gfx12WaitLoadcntDscnt_roundtrip`, `gfx11Waitcnt_roundtrip`), and verified **`38 / 38` real compiled Strix Halo + R9700 `.hsaco` kernels `BIN-SAFE ✓`** (bit-exact instruction-count parity with `llvm-objdump` up to `13.5 KB` / `2,019` ops!) — removing `llvm-mc` and text assembly from the Trusted Computing Base!
 - **Formal Memory-Safety & Zero LDS Bank-Conflict Proofs ([Clotho/MemSafety.lean](Clotho/MemSafety.lean), zero `sorry`, `[propext, Quot.sound]`):**
   - `lds_bank_conflict_free_of_odd_stride`: proves ANY odd LDS stride (`1`, padded `16+1=17`, `32+1=33`) is 100% conflict-free across all 32 Wave32 lanes!
   - `lds_bank_conflict_of_even_stride`: proves ANY even stride (`16`, `32`) guarantees a lane `0` vs lane `16` bank collision!

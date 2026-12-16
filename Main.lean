@@ -29,6 +29,9 @@ open Clotho.Proofs
 #print axioms Clotho.MemSafety.lds_xor_swizzle_conflict_free
 #print axioms Clotho.MemSafety.global_linear_bounds_safe
 #print axioms Clotho.MemSafety.global_2d_tile_bounds_safe
+#print axioms Clotho.ElfDecode.gfx12Scope_roundtrip
+#print axioms Clotho.ElfDecode.gfx12WaitLoadcntDscnt_roundtrip
+#print axioms Clotho.ElfDecode.gfx11Waitcnt_roundtrip
 #print axioms Clotho.Proofs.disjoint_linear_stores
 
 def runLitmusFiles (paths : List String) : IO UInt32 := do
@@ -62,7 +65,7 @@ def main (args : List String) : IO UInt32 := do
     return (← runLitmusFiles litmusFiles)
   | "--elf" :: elfFiles =>
     IO.println "========================================================================="
-    IO.println "  Clotho v4.0 — Zero-Assembler-Trust RDNA 4 HSACO ELF64 Binary Verifier"
+    IO.println "  Clotho v4.5 — Dual-Arch RDNA 3.5 & RDNA 4 HSACO ELF64 Binary Verifier"
     IO.println "========================================================================="
     let mut fails := 0
     let mut total := 0
@@ -73,14 +76,15 @@ def main (args : List String) : IO UInt32 := do
         IO.println s!"  [ELF ERR] {path}: {e}"
         fails := fails + 1
       | .ok ks =>
-        IO.println s!"\n>>> Binary ELF64: {path} ({ks.length} compiled RDNA 4 kernels):"
+        let archStr := match ks.head? with | some k => k.arch.display | none => "unknown"
+        IO.println s!"\n>>> Binary ELF64: {path} [{archStr}] ({ks.length} compiled kernels):"
         for kb in ks do
           total := total + 1
-          let rep := auditGfx12Binary kb
+          let rep := auditAmdgpuBinary kb
           let tag := if rep.ok then "BIN-SAFE ✓" else "BIN-FAULT ✗"
           if !rep.ok then fails := fails + 1
-          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {rep.instCount} ops | sLoad={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} atomDev={rep.atomicsDev} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} wmma={rep.wmmaOps} vopd={rep.vopdDualOps} endpgm={rep.hasEndpgm}"
-    IO.println s!"\nBinary ELF64 Summary: {total - fails}/{total} BIN-SAFE ✓ (fails={fails})"
+          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {rep.instCount} ops, loops={rep.backEdges} | sLoad={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} atomDev={rep.atomicsDev} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} wmma={rep.wmmaOps} vopd={rep.vopdDualOps}"
+    IO.println s!"\nDual-Arch Binary ELF64 Summary: {total - fails}/{total} BIN-SAFE ✓ (fails={fails})"
     return if fails == 0 then 0 else 1
   | _ => pure ()
 
