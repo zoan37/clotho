@@ -30,3 +30,6 @@ jobs:
 
       - name: Run standalone 15-test .litmus concurrency corpus
         run: lake exe clotho-chk --litmus litmus/*.litmus
+
+      - name: Run dual-arch RDNA 3.5/4 .hsaco binary CFG+EXEC+SplitBar+CFI & 6-attack tamper suite
+        run: python3 scripts/test_elf_adversarial.py

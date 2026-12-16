@@ -25,6 +25,9 @@
     - `splitBarStep_signal_wait_roundtrip` / `splitBarStep_double_signal_conflict`
     - `splitBarStep_orphan_wait_conflict` / `splitBarStep_dsStore_in_window_conflict`
     - `splitBarExitSafe_iff_idle`
+    - `branchTargetPC_aligned4` / `branchTargetPC_self_loop`
+    - `cfiStepSafe_term_last` / `cfiStepSafe_fall_last_unsafe`
+    - `cfiStepSafe_badBranch_unsafe` / `cfiStepSafe_unresolved_branch_unsafe`
 -/
 
 import Clotho.ISA
@@ -66,6 +69,22 @@ theorem sext16_branch_target_backedge (pc imm : Nat)
   refine ⟨pc + 4 - 4 * (65536 - imm), ?_, ?_⟩
   · simp [hmod, hnot, hin]
   · omega
+
+/-- Every AMDGPU PC-relative branch from a 4-byte aligned PC lands on a 4-byte aligned target PC. -/
+theorem branchTargetPC_aligned4 (pc imm tgt : Nat) (hpc : pc % 4 = 0)
+    (h : branchTargetPC pc imm = some tgt) : tgt % 4 = 0 := by
+  unfold branchTargetPC at h
+  by_cases hlt : imm % 65536 < 32768
+  · simp [hlt] at h; omega
+  · simp [hlt] at h
+    rcases h with ⟨hge, rfl⟩
+    omega
+
+/-- Signed `imm16 = -1` (`65535`) forms an exact self-loop (`targetPC = pc`). -/
+theorem branchTargetPC_self_loop (pc : Nat) :
+    branchTargetPC pc 65535 = some pc := by
+  unfold branchTargetPC
+  simp
 
 /-- Decode a 9-bit AMDGPU VOP source operand (`0..105` = SGPR, `256..511` = VGPR `v0..v255`,
     other encodings = inline constants / special regs / literal `255`). -/
@@ -304,8 +323,34 @@ inductive BinFlow where
   | fall
   | uncondBranch (targetPC : Nat)
   | condBranch (targetPC : Nat)
+  | badBranch    -- underflowed PC-relative branch target (< 0)
   | term
   deriving Repr, BEq, Inhabited
+
+/-- Pure CFI step-validity predicate for instruction index `i` in a kernel of `n` instructions. -/
+def cfiStepSafe (n i : Nat) (flow : BinFlow) (tgtResolved : Option Nat) : Bool :=
+  match flow with
+  | .term => true
+  | .badBranch => false
+  | .fall => i + 1 < n
+  | .uncondBranch _ => tgtResolved.isSome
+  | .condBranch _ => tgtResolved.isSome && (i + 1 < n)
+
+theorem cfiStepSafe_term_last (n : Nat) :
+    cfiStepSafe n (n - 1) .term none = true := rfl
+
+theorem cfiStepSafe_fall_last_unsafe (n : Nat) (hn : 0 < n) :
+    cfiStepSafe n (n - 1) .fall none = false := by
+  unfold cfiStepSafe
+  have : ¬ (n - 1 + 1 < n) := by omega
+  simp [this]
+
+theorem cfiStepSafe_badBranch_unsafe (n i : Nat) (r : Option Nat) :
+    cfiStepSafe n i .badBranch r = false := rfl
+
+theorem cfiStepSafe_unresolved_branch_unsafe (n i tgt : Nat) :
+    cfiStepSafe n i (.uncondBranch tgt) none = false ∧
+    cfiStepSafe n i (.condBranch tgt) none = false := ⟨rfl, rfl⟩
 
 inductive BinEffect where
   | none
@@ -596,12 +641,12 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
         pc := pc + 4
       else if op == 0xA0 then
         -- `s_branch` (unconditional)
-        let fl := match branchTargetPC pc imm with | some t => .uncondBranch t | none => .term
+        let fl := match branchTargetPC pc imm with | some t => .uncondBranch t | none => .badBranch
         out := out.push { pc, byteLen := 4, flow := fl }
         pc := pc + 4
       else if op >= 0xA1 && op <= 0xA6 then
         -- `s_cbranch_scc0/scc1/vccz/vccnz/execz/execnz`
-        let fl := match branchTargetPC pc imm with | some t => .condBranch t | none => .fall
+        let fl := match branchTargetPC pc imm with | some t => .condBranch t | none => .badBranch
         out := out.push { pc, byteLen := 4, flow := fl }
         pc := pc + 4
       else if isGfx11 && op == 0x89 then
@@ -813,8 +858,10 @@ structure BinCFGReport where
   barrierDsErrs   : List Nat := []          -- bytePC
   barrierDivErrs  : List Nat := []          -- bytePC (barrier executed under non-uniform EXEC!)
   splitBarErrs    : List Nat := []          -- bytePC (RDNA 4 split-barrier protocol fault!)
+  cfiErrs         : List (Nat × Nat) := []  -- (bytePC, badTargetPC) (OOB/mid-inst jump or fall-off-end!)
   barriersProofd  : Nat := 0                -- count of barriers proved uniform (deadlock-free!)
   splitBarsProofd : Nat := 0                -- count of RDNA 4 signal->wait pairs proved balanced!
+  branchesProofd  : Nat := 0                -- count of reachable branches proved CFI-aligned to valid insts!
   ok              : Bool
   deriving Repr
 
@@ -847,6 +894,9 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
     match ins.flow with
     | .term =>
       hasTerm := true
+      succs := succs.set! i []
+      if i + 1 < n then isLeader := isLeader.set! (i + 1) true
+    | .badBranch =>
       succs := succs.set! i []
       if i + 1 < n then isLeader := isLeader.set! (i + 1) true
     | .fall =>
@@ -922,8 +972,10 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
   let mut barDs : List Nat := []
   let mut barDiv : List Nat := []
   let mut sbErrs : List Nat := []
+  let mut cfiE : List (Nat × Nat) := []
   let mut barProved : Nat := 0
   let mut sbProved : Nat := 0
+  let mut brProved : Nat := 0
 
   for i in [:n] do
     let st := inStates[i]!
@@ -931,6 +983,24 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
     let sbSt := sbStates[i]!
     if st.reachable then
       let ins := insts[i]!
+      -- Binary Control-Flow Integrity (CFI): every reachable branch must target a valid decoded
+      -- instruction boundary inside `.text`, and no reachable instruction may fall off the end!
+      match ins.flow with
+      | .uncondBranch tgtPC =>
+        match findPcIdx pcs tgtPC with
+        | some _ => brProved := brProved + 1
+        | none   => cfiE := (ins.pc, tgtPC) :: cfiE
+      | .condBranch tgtPC =>
+        match findPcIdx pcs tgtPC with
+        | some _ =>
+          if i + 1 < n then brProved := brProved + 1
+          else cfiE := (ins.pc, 0xFFFFFFFF) :: cfiE
+        | none => cfiE := (ins.pc, tgtPC) :: cfiE
+      | .badBranch =>
+        cfiE := (ins.pc, 0xFFFFFFFE) :: cfiE
+      | .fall =>
+        if !(i + 1 < n) then cfiE := (ins.pc, 0xFFFFFFFF) :: cfiE
+      | .term => pure ()
       let pendKm := st.allKm
       let pendLd := st.allLd
       let pendDs := st.allDs
@@ -963,7 +1033,7 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
         sbErrs := ins.pc :: sbErrs
 
   let ok := hasTerm && kmHaz.isEmpty && ldHaz.isEmpty && dsHaz.isEmpty &&
-            wawHaz.isEmpty && barDs.isEmpty && barDiv.isEmpty && sbErrs.isEmpty
+            wawHaz.isEmpty && barDs.isEmpty && barDiv.isEmpty && sbErrs.isEmpty && cfiE.isEmpty
   return {
     kernelName      := kb.name
     arch            := kb.arch
@@ -980,8 +1050,10 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
     barrierDsErrs   := barDs.reverse
     barrierDivErrs  := barDiv.reverse
     splitBarErrs    := sbErrs.reverse
+    cfiErrs         := cfiE.reverse
     barriersProofd  := barProved
     splitBarsProofd := sbProved
+    branchesProofd  := brProved
     ok              := ok
   }
 
