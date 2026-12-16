@@ -1,0 +1,10 @@
+name CoRR Same-Location Read-Read Coherence (inversion 2->1 FORBIDDEN)
+expect forbidden
+arch gfx1201
+locs x
+thread 1 cu=0 se=0
+  write global x 1 relaxed dev
+  write global x 2 relaxed dev
+thread 2 cu=1 se=1
+  read global x 2 relaxed dev
+  read global x 1 relaxed dev

@@ -1,0 +1,10 @@
+name MP Same-CU LDS with s_wait_dscnt + Split Barrier (weak FORBIDDEN)
+expect forbidden
+arch gfx1201
+locs lds:smem
+thread 1 cu=0 se=0 wave=0
+  write lds smem 99 plain cu
+  barrier_signal -1
+thread 2 cu=0 se=0 wave=1
+  barrier_wait -1
+  read lds smem 0 plain cu

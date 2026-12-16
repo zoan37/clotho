@@ -1,0 +1,10 @@
+name MP Scope-CU Cross-WG (HSA heterogeneous scope bug!)
+expect bad
+arch gfx1201
+locs data flag
+thread 1 cu=0 se=0
+  write global data 42 plain dev
+  write global flag 1 release cu
+thread 2 cu=1 se=1
+  read global flag 1 acquire cu
+  read global data 0 plain dev

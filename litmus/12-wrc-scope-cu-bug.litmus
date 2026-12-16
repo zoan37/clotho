@@ -1,0 +1,12 @@
+name WRC 3-WG Scope-CU Bug Across Workgroups (CAUGHT as DataRace!)
+expect bad
+arch gfx1201
+locs x y
+thread 1 cu=0 se=0
+  write global x 1 release cu
+thread 2 cu=1 se=1
+  read global x 1 acquire cu
+  write global y 1 release cu
+thread 3 cu=2 se=2
+  read global y 1 acquire cu
+  read global x 0 relaxed cu

@@ -1,0 +1,10 @@
+name SB Relaxed Cross-WG Store Buffering (weak r1=0, r2=0 ALLOWED+SAFE)
+expect allowed
+arch gfx1201
+locs x y
+thread 1 cu=0 se=0
+  write global x 1 relaxed dev
+  read global y 0 relaxed dev
+thread 2 cu=1 se=1
+  write global y 1 relaxed dev
+  read global x 0 relaxed dev

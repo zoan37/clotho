@@ -1,0 +1,12 @@
+name WRC 3-WG Transitive Causality Scope-Dev (weak 1,1,0 FORBIDDEN)
+expect forbidden
+arch gfx1201
+locs x y
+thread 1 cu=0 se=0
+  write global x 1 release dev
+thread 2 cu=1 se=1
+  read global x 1 acquire dev
+  write global y 1 release dev
+thread 3 cu=2 se=2
+  read global y 1 acquire dev
+  read global x 0 relaxed dev

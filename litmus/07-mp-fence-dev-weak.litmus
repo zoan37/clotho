@@ -1,0 +1,12 @@
+name MP Fence-Mediated Release/Acquire Scope-Dev (weak outcome FORBIDDEN)
+expect forbidden
+arch gfx1201
+locs data flag
+thread 1 cu=0 se=0
+  write global data 42 plain dev
+  fence release dev
+  write global flag 1 relaxed dev
+thread 2 cu=1 se=1
+  read global flag 1 relaxed dev
+  fence acquire dev
+  read global data 0 plain dev

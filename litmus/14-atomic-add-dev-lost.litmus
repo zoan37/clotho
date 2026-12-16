@@ -1,0 +1,8 @@
+name AtomicAdd Scope-Dev Lost Update (both read 0 FORBIDDEN by Atomicity)
+expect forbidden
+arch gfx1201
+locs cnt
+thread 1 cu=0 se=0
+  rmw global cnt 0 1 acqrel dev
+thread 2 cu=1 se=1
+  rmw global cnt 0 1 acqrel dev

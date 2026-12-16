@@ -1,0 +1,8 @@
+name AtomicAdd Scope-CU Cross-WG Heterogeneous Scope Race (CAUGHT!)
+expect bad
+arch gfx1201
+locs cnt
+thread 1 cu=0 se=0
+  rmw global cnt 0 1 acqrel cu
+thread 2 cu=1 se=1
+  rmw global cnt 1 2 acqrel cu

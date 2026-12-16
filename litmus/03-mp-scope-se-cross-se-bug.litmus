@@ -1,0 +1,10 @@
+name MP Scope-SE Across Different Shader Engines (R9700 SE scope bug!)
+expect bad
+arch gfx1201
+locs data flag
+thread 1 cu=0 se=0
+  write global data 42 plain dev
+  write global flag 1 release se
+thread 2 cu=1 se=1
+  read global flag 1 acquire se
+  read global data 0 plain dev

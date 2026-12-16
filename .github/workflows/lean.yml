@@ -1,0 +1,32 @@
+name: Clotho Lean 4 Verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Clotho
+        uses: actions/checkout@v4
+
+      - name: Install elan & Lean 4 toolchain
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+
+      - name: Check zero sorry statements in Lean code
+        run: |
+          ! grep -rn --include="*.lean" -E '^\s*(by\s+)?sorry(\s|$)|:=\s*sorry(\s|$)' Clotho/ Main.lean Clotho.lean
+
+      - name: Build Clotho library and verifier CLI
+        run: lake build
+
+      - name: Run built-in dual-arch kernel proofs & adversarial bug suite
+        run: lake exe clotho-chk
+
+      - name: Run standalone 15-test .litmus concurrency corpus
+        run: lake exe clotho-chk --litmus litmus/*.litmus

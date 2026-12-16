@@ -1,0 +1,10 @@
+name MP Plain Cross-WG (data race & weak reordering)
+expect bad
+arch gfx1201
+locs data flag
+thread 1 cu=0 se=0
+  write global data 42 plain cu
+  write global flag 1 plain cu
+thread 2 cu=1 se=1
+  read global flag 1 plain cu
+  read global data 0 plain cu

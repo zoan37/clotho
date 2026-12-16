@@ -1,0 +1,10 @@
+name MP Scope-Dev Cross-WG Synchronized Outcome (r1=1, r2=42 ALLOWED+SAFE)
+expect allowed
+arch gfx1201
+locs data flag
+thread 1 cu=0 se=0
+  write global data 42 plain dev
+  write global flag 1 release dev
+thread 2 cu=1 se=1
+  read global flag 1 acquire dev
+  read global data 42 plain dev
