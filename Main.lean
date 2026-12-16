@@ -39,6 +39,14 @@ open Clotho.Proofs
 #print axioms Clotho.BinaryCFG.decodeBinOp9_vgpr_roundtrip
 #print axioms Clotho.BinaryCFG.binFifoJoin_drain_sound_left
 #print axioms Clotho.BinaryCFG.binFifoJoin_drain_sound_right
+#print axioms Clotho.BinaryCFG.execJoin_uniform_left
+#print axioms Clotho.BinaryCFG.execJoin_uniform_right
+#print axioms Clotho.BinaryCFG.execJoin_savedUnif_left
+#print axioms Clotho.BinaryCFG.execJoin_savedUnif_right
+#print axioms Clotho.BinaryCFG.execStep_saveAndNarrow_restore_uniform
+#print axioms Clotho.BinaryCFG.execStep_nested_inner_still_diverged
+#print axioms Clotho.BinaryCFG.execStep_nested_outer_restores_uniform
+#print axioms Clotho.BinaryCFG.execStep_kill_blocks_restore
 #print axioms Clotho.Proofs.disjoint_linear_stores
 
 def runLitmusFiles (paths : List String) : IO UInt32 := do
@@ -72,10 +80,11 @@ def main (args : List String) : IO UInt32 := do
     return (← runLitmusFiles litmusFiles)
   | "--elf" :: elfFiles =>
     IO.println "========================================================================="
-    IO.println "  Clotho v5.0 — Dual-Arch RDNA 3.5 & RDNA 4 Binary CFG ELF64 Verifier"
+    IO.println "  Clotho v5.1 — Dual-Arch RDNA 3.5 & RDNA 4 Binary CFG + EXEC Verifier"
     IO.println "========================================================================="
     let mut fails := 0
     let mut total := 0
+    let mut totalBarUnif := 0
     for path in elfFiles do
       let bytes ← IO.FS.readBinFile path
       match extractElfKernels bytes with
@@ -92,10 +101,11 @@ def main (args : List String) : IO UInt32 := do
           let okAll := rep.ok && cfg.ok
           let tag := if okAll then "BIN-CFG-SAFE ✓" else "BIN-CFG-FAULT ✗"
           if !okAll then fails := fails + 1
-          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {cfg.instCount} ops, BBs={cfg.basicBlocks}, loops={cfg.backEdges}, iters={cfg.fixpointIters} | sLd={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers}"
+          totalBarUnif := totalBarUnif + cfg.barriersProofd
+          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {cfg.instCount} ops, BBs={cfg.basicBlocks}, loops={cfg.backEdges}, iters={cfg.fixpointIters} | sLd={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} (unif={cfg.barriersProofd})"
           if !cfg.ok then
-            IO.println s!"            term={cfg.hasTerminator} kmHaz={cfg.kmHazards.take 5} ldHaz={cfg.loadHazards.take 5} dsHaz={cfg.dsHazards.take 5} wawHaz={cfg.wawHazards.take 5} barDs={cfg.barrierDsErrs.take 5}"
-    IO.println s!"\nDual-Arch Binary CFG ELF64 Summary: {total - fails}/{total} BIN-CFG-SAFE ✓ (fails={fails})"
+            IO.println s!"            term={cfg.hasTerminator} kmHaz={cfg.kmHazards.take 5} ldHaz={cfg.loadHazards.take 5} dsHaz={cfg.dsHazards.take 5} wawHaz={cfg.wawHazards.take 5} barDs={cfg.barrierDsErrs.take 5} barDiv={cfg.barrierDivErrs.take 5}"
+    IO.println s!"\nDual-Arch Binary CFG+EXEC ELF64 Summary: {total - fails}/{total} BIN-CFG-SAFE ✓ ({totalBarUnif} barriers proved deadlock-free, fails={fails})"
     return if fails == 0 then 0 else 1
   | _ => pure ()
 

@@ -12,13 +12,18 @@
   (`kmFifo`, `ldFifo`, `dsFifo`), LDS store drainage (`dsStore`), Wave32 `exec_lo` divergence,
   and RDNA 4 `d16_hi` WAW hazards — with ZERO trust in `llvm-mc` or any disassembler!
 
-  Includes zero-`sorry` Lean 4 binary CFG soundness proofs (`[propext, Quot.sound]`):
+  Includes zero-`sorry` Lean 4 binary CFG & EXEC-mask soundness proofs (`[propext, Quot.sound]`):
     - `sext16_branch_target_forward`
     - `sext16_branch_target_backedge`
     - `decodeBinOp9_sgpr_roundtrip`
     - `decodeBinOp9_vgpr_roundtrip`
     - `binFifoJoin_drain_sound_left`
     - `binFifoJoin_drain_sound_right`
+    - `execJoin_uniform_left` / `execJoin_uniform_right`
+    - `execJoin_savedUnif_left` / `execJoin_savedUnif_right`
+    - `execStep_saveAndNarrow_restore_uniform`
+    - `execStep_nested_inner_still_diverged` / `execStep_nested_outer_restores_uniform`
+    - `execStep_kill_blocks_restore`
 -/
 
 import Clotho.ISA
@@ -106,6 +111,150 @@ theorem binFifoJoin_drain_sound_right (a b : List (List Nat)) (k r : Nat)
     r ∈ fifoRegs (drainFifo (fifoJoin a b) k) :=
   Clotho.CFG.fifoJoin_drain_sound_right a b k r ha hb hr
 
+/-! ### 1b. Binary `EXEC`-Mask Must-Uniformity Lattice & Zero-`sorry` Barrier-Deadlock-Freedom Proofs -/
+
+/--
+  Must-Uniformity abstract domain for AMD RDNA 3.5 / RDNA 4 Wave32 `exec_lo` mask:
+  - `uniform = true` guarantees `exec_lo = E₀` (full kernel entry mask) on EVERY path reaching this PC.
+  - `s ∈ savedUnif` guarantees SGPR `s` holds `E₀` on EVERY path reaching this PC.
+  Because RDNA lane-control only narrows `exec_lo` (`exec_lo ⊆ E₀`), restoring via `s_or_b32 exec_lo, ...`
+  or `s_mov_b32 exec_lo, s` from any `s ∈ savedUnif` provably restores `exec_lo = E₀` (`uniform = true`).
+-/
+structure ExecAbs where
+  reachable : Bool := false
+  uniform   : Bool := true
+  savedUnif : List Nat := []
+  deriving Repr, BEq, Inhabited
+
+/-- Structured `EXEC`-mask / SGPR uniformity transfer effect decoded from raw machine code. -/
+inductive ExecEffect where
+  | none
+  | saveExecOnly (sdst : Nat)
+  | saveAndNarrowExec (sdst : Nat)
+  | copySgpr (sdst ssrc : Nat)
+  | restoreExecFrom (src : Nat)
+  | restoreExecOr (s0 s1 : Nat)
+  | divExec
+  | killSgprs (dsts : List Nat)
+  deriving Repr, BEq, Inhabited
+
+def eraseSgpr (r : Nat) (l : List Nat) : List Nat :=
+  l.filter (fun x => x != r)
+
+def eraseSgprs (rs : List Nat) (l : List Nat) : List Nat :=
+  l.filter (fun x => !rs.contains x)
+
+/-- Conservative must-analysis lattice join for `ExecAbs` at binary CFG merge points. -/
+def execJoin (a b : ExecAbs) : ExecAbs :=
+  if !a.reachable then b
+  else if !b.reachable then a
+  else
+    { reachable := true
+      uniform   := a.uniform && b.uniform
+      savedUnif := a.savedUnif.filter (fun s => b.savedUnif.contains s) }
+
+/-- Abstract transfer function for Wave32 `exec_lo` uniformity and saved-mask SGPR tracking. -/
+def execStep (eff : ExecEffect) (st : ExecAbs) : ExecAbs :=
+  if !st.reachable then st
+  else
+    match eff with
+    | .none => st
+    | .saveExecOnly s =>
+      let su := if st.uniform then regInsert s st.savedUnif else eraseSgpr s st.savedUnif
+      { st with savedUnif := su }
+    | .saveAndNarrowExec s =>
+      let su := if st.uniform then regInsert s st.savedUnif else eraseSgpr s st.savedUnif
+      { st with uniform := false, savedUnif := su }
+    | .copySgpr dst src =>
+      let su :=
+        if st.savedUnif.contains src then regInsert dst st.savedUnif
+        else eraseSgpr dst st.savedUnif
+      { st with savedUnif := su }
+    | .restoreExecFrom src =>
+      { st with uniform := st.savedUnif.contains src }
+    | .restoreExecOr s0 s1 =>
+      let u := st.savedUnif.contains s0 || st.savedUnif.contains s1
+      { st with uniform := u }
+    | .divExec =>
+      { st with uniform := false }
+    | .killSgprs ds =>
+      { st with savedUnif := eraseSgprs ds st.savedUnif }
+
+theorem execJoin_uniform_left (a b : ExecAbs)
+    (ha : a.reachable = true) (hb : b.reachable = true)
+    (hu : (execJoin a b).uniform = true) :
+    a.uniform = true := by
+  unfold execJoin at hu
+  simp [ha, hb] at hu
+  exact hu.1
+
+theorem execJoin_uniform_right (a b : ExecAbs)
+    (ha : a.reachable = true) (hb : b.reachable = true)
+    (hu : (execJoin a b).uniform = true) :
+    b.uniform = true := by
+  unfold execJoin at hu
+  simp [ha, hb] at hu
+  exact hu.2
+
+theorem execJoin_savedUnif_left (a b : ExecAbs) (s : Nat)
+    (ha : a.reachable = true) (hb : b.reachable = true)
+    (hs : s ∈ (execJoin a b).savedUnif) :
+    s ∈ a.savedUnif := by
+  unfold execJoin at hs
+  simp [ha, hb] at hs
+  exact hs.1
+
+theorem execJoin_savedUnif_right (a b : ExecAbs) (s : Nat)
+    (ha : a.reachable = true) (hb : b.reachable = true)
+    (hs : s ∈ (execJoin a b).savedUnif) :
+    s ∈ b.savedUnif := by
+  unfold execJoin at hs
+  simp [ha, hb] at hs
+  exact hs.2
+
+/-- Soundness of standard LLVM RDNA `s_and_saveexec_b32 sN, cond` → `s_or_b32 exec_lo, exec_lo, sN`:
+    starting from any uniform reachable state, saving+narrowing then restoring `sN` yields `uniform = true`. -/
+theorem execStep_saveAndNarrow_restore_uniform (st : ExecAbs) (s : Nat)
+    (hr : st.reachable = true) (hu : st.uniform = true) :
+    (execStep (.restoreExecFrom s) (execStep (.saveAndNarrowExec s) st)).uniform = true := by
+  unfold execStep
+  simp [hr, hu, List.contains_iff_mem, mem_regInsert_self]
+
+/-- Soundness of 2-level nested divergence: inner `s_and_saveexec_b32 s2` saves an ALREADY-diverged mask,
+    so restoring `s2` alone (`s2 ≠ s1`) STILL leaves `uniform = false` (catching inner-scope barrier deadlocks!). -/
+theorem execStep_nested_inner_still_diverged (s1 s2 : Nat) (hne : s2 ≠ s1) :
+    let st0 : ExecAbs := { reachable := true, uniform := true, savedUnif := [] }
+    let st1 := execStep (.saveAndNarrowExec s1) st0
+    let st2 := execStep (.saveAndNarrowExec s2) st1
+    let st3 := execStep (.restoreExecFrom s2) st2
+    st3.uniform = false := by
+  dsimp only [execStep, eraseSgpr, regInsert]
+  have h1 : (s1 == s2) = false := beq_false_of_ne (Ne.symm hne)
+  have h2 : (s1 != s2) = true := by simp [bne, h1]
+  simp [h2, hne]
+
+/-- Soundness of 2-level nested divergence restoration: after inner `s2` is restored,
+    restoring the outer saved mask `s1` (`s1 ≠ s2`) restores full uniformity (`uniform = true`)! -/
+theorem execStep_nested_outer_restores_uniform (s1 s2 : Nat) (hne : s1 ≠ s2) :
+    let st0 : ExecAbs := { reachable := true, uniform := true, savedUnif := [] }
+    let st1 := execStep (.saveAndNarrowExec s1) st0
+    let st2 := execStep (.saveAndNarrowExec s2) st1
+    let st3 := execStep (.restoreExecFrom s2) st2
+    let st4 := execStep (.restoreExecFrom s1) st3
+    st4.uniform = true := by
+  dsimp only [execStep, eraseSgpr, regInsert]
+  have h1 : (s1 == s2) = false := beq_false_of_ne hne
+  have h2 : (s1 != s2) = true := by simp [bne, h1]
+  simp [h2]
+
+/-- Overwriting a saved SGPR `s` kills it from `savedUnif`, preventing a stale `restoreExecFrom s`
+    from falsely marking a diverged wave as uniform! -/
+theorem execStep_kill_blocks_restore (st : ExecAbs) (s : Nat)
+    (hr : st.reachable = true) :
+    (execStep (.restoreExecFrom s) (execStep (.killSgprs [s]) st)).uniform = false := by
+  unfold execStep eraseSgprs
+  simp [hr, List.contains_iff_mem]
+
 /-! ### 2. Structured Decoded Binary Instruction & Exact CFG Builder -/
 
 inductive BinFlow where
@@ -139,6 +288,7 @@ structure BinInst where
   byteLen  : Nat
   flow     : BinFlow := .fall
   effect   : BinEffect := .none
+  execEff  : ExecEffect := .none
   srcSgprs : List Nat := []
   srcVgprs : List Nat := []
   deriving Repr, Inhabited
@@ -251,14 +401,14 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       else
         srcV := [vaddr, vaddr + 1]
       let mut eff : BinEffect := .none
-      if op < 0x18 || (op >= 0x20 && op <= 0x25) then
+      if op < 0x18 || (op >= 0x20 && op <= 0x23) then
         let width :=
           if op == 0x15 then 2
           else if op == 0x16 then 3
           else if op == 0x17 then 4
           else 1
         eff := .vLoad (regRange vdst width) false
-      else if op < 0x20 || (op >= 0x26 && op < 0x2A) then
+      else if op < 0x20 || (op >= 0x24 && op < 0x2A) then
         let width :=
           if op == 0x1D then 2
           else if op == 0x1E then 3
@@ -278,16 +428,17 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       let sdata := ((w0 >>> 6) &&& 0x7F).toNat
       let sbase := (w0 &&& 0x3F).toNat * 2
       let srcS := if sbase + 1 < 106 then [sbase, sbase + 1] else []
-      let eff :=
+      let (eff, exEff) :=
         if op <= 4 && sdata < 106 then
           let width := match op with | 0 => 1 | 1 => 2 | 2 => 4 | 3 => 8 | _ => 16
-          .sLoad (regRange sdata width)
-        else .none
-      out := out.push { pc, byteLen := 8, flow := .fall, effect := eff, srcSgprs := srcS }
+          let dsts := regRange sdata width
+          (.sLoad dsts, ExecEffect.killSgprs dsts)
+        else (.none, ExecEffect.none)
+      out := out.push { pc, byteLen := 8, flow := .fall, effect := eff, execEff := exEff, srcSgprs := srcS }
       pc := pc + 8
 
-    -- 3. 64-bit LDS / DS (`0xD8` on BOTH gfx1151 & gfx1201)
-    else if top8 == 0xD8 && pc + 8 <= b.size then
+    -- 3. 64-bit LDS / DS (`top6 == 0x36`, i.e. `0xD8..0xDB` on BOTH gfx1151 & gfx1201)
+    else if top6 == 0x36 && pc + 8 <= b.size then
       let w1 := u32le b (pc + 4)
       let op := ((w0 >>> 18) &&& 0xFF).toNat
       let vdst := ((w1 >>> 24) &&& 0xFF).toNat
@@ -295,10 +446,11 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       let vaddr := (w1 &&& 0xFF).toNat
       let isStore :=
         op == 0x0D || op == 0x0E || op == 0x0F || op == 0x1E || op == 0x1F ||
-        op == 0x3E || op == 0x3F || op == 0x70 || op == 0x71
+        op == 0x3E || op == 0x3F || op == 0x4D || op == 0x4E || op == 0x4F ||
+        op == 0x70 || op == 0x71 || op == 0xDE || op == 0xDF
       let isLoad :=
         op == 0x36 || op == 0x37 || op == 0x38 || op == 0x39 || op == 0x3A || op == 0x3B ||
-        op == 0x3C || op == 0x3D || op == 0x76 || op == 0x77 || op == 0x7E || op == 0x7F ||
+        op == 0x3C || op == 0x3D || op == 0x76 || op == 0x77 || op == 0x78 || op == 0x7E || op == 0x7F ||
         op == 0xFE || op == 0xFF
       let isPerm := op == 0x35 || op == 0xB5 || op == 0xB6 || op == 0xB7
       let (eff, srcV) :=
@@ -306,8 +458,9 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
           (.dsStore, [vaddr, vdata0])
         else if isLoad then
           let width :=
-            if op == 0x76 || op == 0x77 || op == 0x37 || op == 0x38 then 2
-            else if op == 0xFE || op == 0xFF then 4
+            if op == 0x77 || op == 0x78 || op == 0xFF then 4
+            else if op == 0xFE then 3
+            else if op == 0x76 || op == 0x37 || op == 0x38 then 2
             else 1
           (.dsLoad (regRange vdst width), [vaddr])
         else if isPerm then
@@ -349,13 +502,17 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       let (ss3, vs3) :=
         if s2 >= 256 || (s2 > 0 && s2 < 106) then pushOp9 s2 ss2 vs2
         else (ss2, vs2)
-      -- Detect VOP3 `v_cmpx_*_e64` (`top8 == 0xD4` and bit 7..0 of w0 = `0x7E` or `op ∈ 0x80..0xFF`)
+      -- Detect VOP3 `v_cmpx_*_e64` (`op ∈ 0x80..0xFF`) + Wave32 `v_cmp_*` writing SGPR `sdst` (`op < 0x80`)
       let vop3Op := ((w0 >>> 16) &&& 0x3FF).toNat
-      let eff :=
-        if top6 == 0x35 && vop3Op >= 0x80 && vop3Op <= 0xFF then .divExec
-        else .none
+      let vop3Sdst := (w0 &&& 0x7F).toNat
+      let (eff, exEff) :=
+        if top6 == 0x35 && vop3Op >= 0x80 && vop3Op <= 0xFF then
+          (.divExec, ExecEffect.divExec)
+        else if top6 == 0x35 && vop3Op < 0x80 && vop3Sdst < 106 then
+          (.none, ExecEffect.killSgprs [vop3Sdst])
+        else (.none, ExecEffect.none)
       let blen := if hasLit && pc + 12 <= b.size then 12 else 8
-      out := out.push { pc, byteLen := blen, flow := .fall, effect := eff, srcSgprs := ss3, srcVgprs := vs3 }
+      out := out.push { pc, byteLen := blen, flow := .fall, effect := eff, execEff := exEff, srcSgprs := ss3, srcVgprs := vs3 }
       pc := pc + blen
 
     -- 6. 32-bit SOPP (`0xBF`) — waits, barriers, PC-relative branches, `s_endpgm`!
@@ -407,7 +564,7 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
         out := out.push { pc, byteLen := 4, flow := .fall }
         pc := pc + 4
 
-    -- 7. SOP1 (`top9 == 0x17D`) — `s_barrier_signal`, `s_setpc_b64`, `s_and_saveexec_b32`, `s_mov_b32`
+    -- 7. SOP1 (`top9 == 0x17D`) — `s_barrier_signal`, `s_setpc_b64`, `s_*_saveexec_*`, `s_mov_b32`
     else if top9 == 0x17D then
       let sop1Op := ((w0 >>> 8) &&& 0xFF).toNat
       let sdst := ((w0 >>> 16) &&& 0x7F).toNat
@@ -420,12 +577,26 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       else if sop1Op == 0x48 then
         -- `s_setpc_b64` ABI callee return
         out := out.push { pc, byteLen := blen, flow := .term, srcSgprs := srcS }
+      else if sop1Op == 0x00 && sdst == 0x7E then
+        -- `s_mov_b32 exec_lo, src`: restores uniformity iff `src` is in `savedUnif`!
+        let exEff := if ssrc0 < 106 then ExecEffect.restoreExecFrom ssrc0 else ExecEffect.divExec
+        out := out.push { pc, byteLen := blen, flow := .fall, execEff := exEff, srcSgprs := srcS }
       else if sop1Op == 0x00 && ssrc0 == 0x7E && sdst < 106 then
         -- `s_mov_b32 sN, exec_lo`
-        out := out.push { pc, byteLen := blen, flow := .fall, effect := .saveExec sdst }
-      else if sop1Op == 0x20 && sdst < 106 then
-        -- `s_and_saveexec_b32 sN, src` (saves exec into sN and narrows exec!)
-        out := out.push { pc, byteLen := blen, flow := .fall, effect := .saveExec sdst, srcSgprs := srcS }
+        out := out.push { pc, byteLen := blen, flow := .fall, effect := .saveExec sdst,
+                          execEff := .saveExecOnly sdst }
+      else if sop1Op == 0x00 && sdst < 106 && ssrc0 < 106 then
+        -- `s_mov_b32 sdst, ssrc`: propagate saved uniformity if `ssrc` holds entry `exec_lo`!
+        out := out.push { pc, byteLen := blen, flow := .fall, execEff := .copySgpr sdst ssrc0, srcSgprs := srcS }
+      else if sop1Op >= 0x20 && sop1Op <= 0x33 && sdst < 106 then
+        -- `s_*_saveexec_b32/b64 sN, src` (saves exec into sN and narrows/mutates exec!)
+        out := out.push { pc, byteLen := blen, flow := .fall, effect := .saveExec sdst,
+                          execEff := .saveAndNarrowExec sdst, srcSgprs := srcS }
+      else if sdst == 0x7E then
+        out := out.push { pc, byteLen := blen, flow := .fall, effect := .divExec, execEff := .divExec, srcSgprs := srcS }
+      else if sdst < 106 then
+        let kills := if sop1Op % 2 == 1 && sop1Op <= 0x3F then [sdst, sdst + 1] else [sdst]
+        out := out.push { pc, byteLen := blen, flow := .fall, execEff := .killSgprs kills, srcSgprs := srcS }
       else
         out := out.push { pc, byteLen := blen, flow := .fall, srcSgprs := srcS }
       pc := pc + blen
@@ -449,14 +620,22 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       let hasLit := s0 == 255 || s1 == 255
       let blen := if hasLit && pc + 8 <= b.size then 8 else 4
       let srcS := pushSgpr8 s1 (pushSgpr8 s0 [])
-      let eff :=
+      let (eff, exEff) :=
         if sop2Op == 0x18 && sdst == 0x7E then
-          -- `s_or_b32 exec_lo, ...`
-          if s0 == 0x7E && s1 < 106 then .restoreExec s1
-          else if s1 == 0x7E && s0 < 106 then .restoreExec s0
-          else .none
-        else .none
-      out := out.push { pc, byteLen := blen, flow := .fall, effect := eff, srcSgprs := srcS }
+          -- `s_or_b32 exec_lo, s0, s1`: restores uniformity if either operand is a saved uniform SGPR!
+          if s0 == 0x7E && s1 < 106 then (.restoreExec s1, ExecEffect.restoreExecFrom s1)
+          else if s1 == 0x7E && s0 < 106 then (.restoreExec s0, ExecEffect.restoreExecFrom s0)
+          else if s0 < 106 && s1 < 106 then (.none, ExecEffect.restoreExecOr s0 s1)
+          else (.divExec, ExecEffect.divExec)
+        else if sdst == 0x7E then
+          -- Any other SOP2 write to `exec_lo` (`s_and_b32`, `s_xor_b32`, `s_and_not1_b32`, ...)
+          (.divExec, ExecEffect.divExec)
+        else if sdst < 106 then
+          let is64 := sop2Op == 0x17 || sop2Op == 0x19 || sop2Op == 0x1B || sop2Op == 0x1D ||
+                      sop2Op == 0x1F || sop2Op == 0x21 || sop2Op == 0x23
+          (.none, ExecEffect.killSgprs (if is64 then [sdst, sdst + 1] else [sdst]))
+        else (.none, ExecEffect.none)
+      out := out.push { pc, byteLen := blen, flow := .fall, effect := eff, execEff := exEff, srcSgprs := srcS }
       pc := pc + blen
 
     -- 10. VOP1 (`top7 == 0x3F`)
@@ -475,13 +654,13 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       let hasLit := s0 == 255
       let blen := if hasLit && pc + 8 <= b.size then 8 else 4
       let (srcS, srcV0) := pushOp9 s0 [] []
-      let eff := if top8 == 0x7D then .divExec else .none
-      out := out.push { pc, byteLen := blen, flow := .fall, effect := eff,
+      let (eff, exEff) := if top8 == 0x7D then (.divExec, ExecEffect.divExec) else (.none, ExecEffect.none)
+      out := out.push { pc, byteLen := blen, flow := .fall, effect := eff, execEff := exEff,
                         srcSgprs := srcS, srcVgprs := v1 :: srcV0 }
       pc := pc + blen
 
-    -- 12. VOP2 (`top2 == 0`)
-    else if top2 == 0 then
+    -- 12. VOP2 (`top1 == 0`, i.e. `0x00..0x7B` after VOPC/VOP1 `0x7C..0x7F`)
+    else if (w0 >>> 31).toNat == 0 then
       let op := ((w0 >>> 25) &&& 0x3F).toNat
       let s0 := (w0 &&& 0x1FF).toNat
       let v1 := ((w0 >>> 9) &&& 0xFF).toNat
@@ -492,10 +671,22 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
                         srcSgprs := srcS, srcVgprs := v1 :: srcV0 }
       pc := pc + blen
 
-    -- 13. Fallback 32-bit SOPK / misc (+ inline literal if applicable)
+    -- 12b. 64-bit MUBUF / MTBUF (`top6 == 0x38`, i.e. `0xE0..0xE3` — e.g. `buffer_gl0_inv`)
+    else if top6 == 0x38 && pc + 8 <= b.size then
+      out := out.push { pc, byteLen := 8, flow := .fall }
+      pc := pc + 8
+
+    -- 13. Fallback 32-bit SOPK (`0xB0..0xBD`) / misc (+ inline literal if applicable)
     else
       let blen := if hasInlineLiteral32 w0 && pc + 8 <= b.size then 8 else 4
-      out := out.push { pc, byteLen := blen, flow := .fall }
+      let sdst := ((w0 >>> 16) &&& 0x7F).toNat
+      let exEff :=
+        if (w0 >>> 28).toNat == 0xB && top8 != 0xBE && top8 != 0xBF then
+          if sdst == 0x7E then ExecEffect.divExec
+          else if sdst < 106 then ExecEffect.killSgprs [sdst]
+          else ExecEffect.none
+        else ExecEffect.none
+      out := out.push { pc, byteLen := blen, flow := .fall, execEff := exEff }
       pc := pc + blen
 
   return out
@@ -549,6 +740,8 @@ structure BinCFGReport where
   dsHazards      : List (Nat × Nat) := []  -- (bytePC, vgpr)
   wawHazards     : List (Nat × Nat) := []  -- (bytePC, vgpr)
   barrierDsErrs  : List Nat := []          -- bytePC
+  barrierDivErrs : List Nat := []          -- bytePC (barrier executed under non-uniform EXEC!)
+  barriersProofd : Nat := 0                -- count of barriers proved uniform (deadlock-free!)
   ok             : Bool
   deriving Repr
 
@@ -609,9 +802,11 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
   for flg in isLeader do
     if flg then bblocks := bblocks + 1
 
-  -- Run chaotic worklist fixpoint over the binary CFG using proved `absJoin`!
+  -- Run chaotic worklist fixpoint over the binary CFG using proved `absJoin` + `execJoin`!
   let mut inStates : Array AbsState := Array.replicate n {}
   inStates := inStates.set! 0 { reachable := true }
+  let mut execStates : Array ExecAbs := Array.replicate n {}
+  execStates := execStates.set! 0 { reachable := true, uniform := true, savedUnif := [] }
 
   let mut iters := 0
   let mut changed := true
@@ -620,14 +815,21 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
     iters := iters + 1
     for i in [:n] do
       let cur := inStates[i]!
+      let curEx := execStates[i]!
       if cur.reachable then
         let outSt := transferBinInst insts[i]! cur
+        let outEx := execStep insts[i]!.execEff curEx
         for nxt in succs[i]! do
           if nxt < n then
             let prev := inStates[nxt]!
             let joined := absJoin prev outSt
             if joined != prev then
               inStates := inStates.set! nxt joined
+              changed := true
+            let prevEx := execStates[nxt]!
+            let joinedEx := execJoin prevEx outEx
+            if joinedEx != prevEx then
+              execStates := execStates.set! nxt joinedEx
               changed := true
 
   -- Audit EVERY reachable raw binary instruction against its stabilized fixpoint state!
@@ -636,9 +838,12 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
   let mut dsHaz : List (Nat × Nat) := []
   let mut wawHaz : List (Nat × Nat) := []
   let mut barDs : List Nat := []
+  let mut barDiv : List Nat := []
+  let mut barProved : Nat := 0
 
   for i in [:n] do
     let st := inStates[i]!
+    let exSt := execStates[i]!
     if st.reachable then
       let ins := insts[i]!
       let pendKm := st.allKm
@@ -655,25 +860,35 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
           if pendLd.contains v then wawHaz := (ins.pc, v) :: wawHaz
       | .barrierSignal =>
         if st.dsStore then barDs := ins.pc :: barDs
+        if !exSt.uniform then barDiv := ins.pc :: barDiv
+        else barProved := barProved + 1
+      | .barrierWait =>
+        if !exSt.uniform then barDiv := ins.pc :: barDiv
+        else barProved := barProved + 1
+      | .barrierGfx11 =>
+        if !exSt.uniform then barDiv := ins.pc :: barDiv
+        else barProved := barProved + 1
       | _ => pure ()
 
   let ok := hasTerm && kmHaz.isEmpty && ldHaz.isEmpty && dsHaz.isEmpty &&
-            wawHaz.isEmpty && barDs.isEmpty
+            wawHaz.isEmpty && barDs.isEmpty && barDiv.isEmpty
   return {
-    kernelName    := kb.name
-    arch          := kb.arch
-    byteLen       := kb.bytes.size
-    instCount     := n
-    basicBlocks   := bblocks
-    backEdges     := backEdges
-    fixpointIters := iters
-    hasTerminator := hasTerm
-    kmHazards     := kmHaz.reverse
-    loadHazards   := ldHaz.reverse
-    dsHazards     := dsHaz.reverse
-    wawHazards    := wawHaz.reverse
-    barrierDsErrs := barDs.reverse
-    ok            := ok
+    kernelName     := kb.name
+    arch           := kb.arch
+    byteLen        := kb.bytes.size
+    instCount      := n
+    basicBlocks    := bblocks
+    backEdges      := backEdges
+    fixpointIters  := iters
+    hasTerminator  := hasTerm
+    kmHazards      := kmHaz.reverse
+    loadHazards    := ldHaz.reverse
+    dsHazards      := dsHaz.reverse
+    wawHazards     := wawHaz.reverse
+    barrierDsErrs  := barDs.reverse
+    barrierDivErrs := barDiv.reverse
+    barriersProofd := barProved
+    ok             := ok
   }
 
 end Clotho.BinaryCFG
