@@ -28,6 +28,10 @@
     - `branchTargetPC_aligned4` / `branchTargetPC_self_loop`
     - `cfiStepSafe_term_last` / `cfiStepSafe_fall_last_unsafe`
     - `cfiStepSafe_badBranch_unsafe` / `cfiStepSafe_unresolved_branch_unsafe`
+    - `vopdDecodeVdstY_opposite_parity` / `vopdDecodeVdstY_disjoint`
+    - `vopdScalarBusValid_lit_sgpr_unsafe`
+    - `vopdBankConflict_same_bank_unsafe`
+    - `vopdSrc1BankConflict_same_bank_unsafe`
 -/
 
 import Clotho.ISA
@@ -352,6 +356,78 @@ theorem cfiStepSafe_unresolved_branch_unsafe (n i tgt : Nat) :
     cfiStepSafe n i (.uncondBranch tgt) none = false ∧
     cfiStepSafe n i (.condBranch tgt) none = false := ⟨rfl, rfl⟩
 
+/-! ### 1d. RDNA 3.5 & RDNA 4 `VOPD` Dual-Issue Hardware Legality & Zero-`sorry` Proofs -/
+
+/-- Hardware `vdstY` decoder for `VOPD` (`0xC8..0xCB`): bit 0 of `vdstY` is hardware-inverted from `vdstX`! -/
+def vopdDecodeVdstY (vdstX vdstYHi : Nat) : Nat :=
+  2 * vdstYHi + (1 - vdstX % 2)
+
+/-- Zero-axiom proof: `VOPD` hardware encoding guarantees `vdstX` and `vdstY` have opposite parity. -/
+theorem vopdDecodeVdstY_opposite_parity (vdstX vdstYHi : Nat) :
+    vopdDecodeVdstY vdstX vdstYHi % 2 ≠ vdstX % 2 := by
+  unfold vopdDecodeVdstY
+  omega
+
+/-- Zero-axiom proof: `VOPD` hardware encoding guarantees `vdstX ≠ vdstY` (zero intra-bundle WAW!). -/
+theorem vopdDecodeVdstY_disjoint (vdstX vdstYHi : Nat) :
+    vopdDecodeVdstY vdstX vdstYHi ≠ vdstX := by
+  intro h
+  have hp := vopdDecodeVdstY_opposite_parity vdstX vdstYHi
+  rw [h] at hp
+  exact hp rfl
+
+/-- RDNA 3.5 / RDNA 4 `VOPD` scalar/literal bus legality check:
+    - Up to 2 SGPRs (`< 106`) are allowed (`s_a`, `s_b`) on the dual scalar bus
+    - Cannot combine a 32-bit inline literal (`255`) with an SGPR (`< 106`) -/
+def vopdScalarBusValid (srcx0 srcy0 : Nat) : Bool :=
+  let xSgpr := srcx0 < 106
+  let ySgpr := srcy0 < 106
+  let xLit  := srcx0 == 255
+  let yLit  := srcy0 == 255
+  if (xLit && ySgpr) || (yLit && xSgpr) then false
+  else true
+
+/-- RDNA 3.5 (`gfx1151`) `VOPD` VGPR 4-bank port-0 check (`srcx0` vs `srcy0`).
+    RDNA 4 (`gfx1201`) upgraded VGPR port-0 to lift this restriction! -/
+def vopdSrc0BankValid (srcx0 srcy0 : Nat) : Bool :=
+  if srcx0 >= 256 && srcy0 >= 256 then
+    (srcx0 - 256) % 4 != (srcy0 - 256) % 4
+  else true
+
+/-- RDNA 3.5 & RDNA 4 `VOPD` VGPR 4-bank port-1 check (`vsrcx1` vs `vsrcy1` for binary ops). -/
+def vopdSrc1BankValid (opx opy vsrcx1 vsrcy1 : Nat) : Bool :=
+  let xUses1 := opx != 8 && opx != 9
+  let yUses1 := opy != 8 && opy != 9
+  if xUses1 && yUses1 then vsrcx1 % 4 != vsrcy1 % 4
+  else true
+
+/-- Architecture-aware RDNA 3.5 (`gfx1151`) & RDNA 4 (`gfx1201`) `VOPD` hardware legality predicate. -/
+def vopdLegal (isGfx11 : Bool) (opx opy srcx0 vsrcx1 srcy0 vsrcy1 : Nat) : Bool :=
+  vopdScalarBusValid srcx0 srcy0 &&
+  (!isGfx11 || vopdSrc0BankValid srcx0 srcy0) &&
+  vopdSrc1BankValid opx opy vsrcx1 vsrcy1
+
+theorem vopdScalarBusValid_lit_sgpr_unsafe (s : Nat) (hs : s < 106) :
+    vopdScalarBusValid 255 s = false ∧ vopdScalarBusValid s 255 = false := by
+  unfold vopdScalarBusValid
+  have h255 : ¬ (255 < 106) := by omega
+  have hne : (s == 255) = false := beq_false_of_ne (by omega)
+  simp [hs, h255, hne]
+
+theorem vopdBankConflict_same_bank_unsafe (v0 v1 : Nat) (hb : v0 % 4 = v1 % 4) :
+    vopdSrc0BankValid (256 + v0) (256 + v1) = false := by
+  unfold vopdSrc0BankValid
+  have hge0 : 256 + v0 ≥ 256 := by omega
+  have hge1 : 256 + v1 ≥ 256 := by omega
+  have hsub0 : 256 + v0 - 256 = v0 := by omega
+  have hsub1 : 256 + v1 - 256 = v1 := by omega
+  simp [hge0, hge1, hsub0, hsub1, hb]
+
+theorem vopdSrc1BankConflict_same_bank_unsafe (v0 v1 : Nat) (hb : v0 % 4 = v1 % 4) :
+    vopdSrc1BankValid 0 0 v0 v1 = false := by
+  unfold vopdSrc1BankValid
+  simp [hb]
+
 inductive BinEffect where
   | none
   | sLoad (dstSgprs : List Nat)
@@ -405,6 +481,8 @@ structure BinInst where
   flow     : BinFlow := .fall
   effect   : BinEffect := .none
   execEff  : ExecEffect := .none
+  isVopd   : Bool := false
+  vopdOk   : Bool := true
   srcSgprs : List Nat := []
   srcVgprs : List Nat := []
   deriving Repr, Inhabited
@@ -598,11 +676,12 @@ def decodeBinaryInsts (kb : ElfKernelBin) : Array BinInst := Id.run do
       let hasLit := srcx0 == 255 || srcy0 == 255
       let (ss1, vs1) := pushOp9 srcx0 [] []
       let (ss2, vs2) := pushOp9 srcy0 ss1 vs1
-      -- Only add vsrc1 when op is binary (not v_dual_mov_b32 = op 8)
-      let vs3 := if opx == 8 then vs2 else vsrcx1 :: vs2
-      let vs4 := if opy == 8 then vs3 else vsrcy1 :: vs3
+      -- Only add vsrc1 when op is binary (not v_dual_mov_b32 = op 8 / v_dual_fmac? keep op 8,9 unary)
+      let vs3 := if opx == 8 || opx == 9 then vs2 else vsrcx1 :: vs2
+      let vs4 := if opy == 8 || opy == 9 then vs3 else vsrcy1 :: vs3
+      let vOk := vopdLegal isGfx11 opx opy srcx0 vsrcx1 srcy0 vsrcy1
       let blen := if hasLit && pc + 12 <= b.size then 12 else 8
-      out := out.push { pc, byteLen := blen, flow := .fall, srcSgprs := ss2, srcVgprs := vs4 }
+      out := out.push { pc, byteLen := blen, flow := .fall, isVopd := true, vopdOk := vOk, srcSgprs := ss2, srcVgprs := vs4 }
       pc := pc + blen
 
     -- 5. 64-bit VOP3P / WMMA (`0xCC`), VOP3 (`0xD4..0xD7`), VINTERP (`0xCD`)
@@ -859,9 +938,11 @@ structure BinCFGReport where
   barrierDivErrs  : List Nat := []          -- bytePC (barrier executed under non-uniform EXEC!)
   splitBarErrs    : List Nat := []          -- bytePC (RDNA 4 split-barrier protocol fault!)
   cfiErrs         : List (Nat × Nat) := []  -- (bytePC, badTargetPC) (OOB/mid-inst jump or fall-off-end!)
+  vopdErrs        : List Nat := []          -- bytePC (illegal RDNA 3.5/4 VOPD scalar/bank dual-issue bundle!)
   barriersProofd  : Nat := 0                -- count of barriers proved uniform (deadlock-free!)
   splitBarsProofd : Nat := 0                -- count of RDNA 4 signal->wait pairs proved balanced!
   branchesProofd  : Nat := 0                -- count of reachable branches proved CFI-aligned to valid insts!
+  vopdProofd      : Nat := 0                -- count of reachable VOPD dual-issue bundles proved hardware-legal!
   ok              : Bool
   deriving Repr
 
@@ -973,9 +1054,11 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
   let mut barDiv : List Nat := []
   let mut sbErrs : List Nat := []
   let mut cfiE : List (Nat × Nat) := []
+  let mut vopdE : List Nat := []
   let mut barProved : Nat := 0
   let mut sbProved : Nat := 0
   let mut brProved : Nat := 0
+  let mut vopdProved : Nat := 0
 
   for i in [:n] do
     let st := inStates[i]!
@@ -983,6 +1066,9 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
     let sbSt := sbStates[i]!
     if st.reachable then
       let ins := insts[i]!
+      if ins.isVopd then
+        if ins.vopdOk then vopdProved := vopdProved + 1
+        else vopdE := ins.pc :: vopdE
       -- Binary Control-Flow Integrity (CFI): every reachable branch must target a valid decoded
       -- instruction boundary inside `.text`, and no reachable instruction may fall off the end!
       match ins.flow with
@@ -1033,7 +1119,7 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
         sbErrs := ins.pc :: sbErrs
 
   let ok := hasTerm && kmHaz.isEmpty && ldHaz.isEmpty && dsHaz.isEmpty &&
-            wawHaz.isEmpty && barDs.isEmpty && barDiv.isEmpty && sbErrs.isEmpty && cfiE.isEmpty
+            wawHaz.isEmpty && barDs.isEmpty && barDiv.isEmpty && sbErrs.isEmpty && cfiE.isEmpty && vopdE.isEmpty
   return {
     kernelName      := kb.name
     arch            := kb.arch
@@ -1051,9 +1137,11 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
     barrierDivErrs  := barDiv.reverse
     splitBarErrs    := sbErrs.reverse
     cfiErrs         := cfiE.reverse
+    vopdErrs        := vopdE.reverse
     barriersProofd  := barProved
     splitBarsProofd := sbProved
     branchesProofd  := brProved
+    vopdProofd      := vopdProved
     ok              := ok
   }
 

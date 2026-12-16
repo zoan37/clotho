@@ -61,6 +61,11 @@ open Clotho.Proofs
 #print axioms Clotho.BinaryCFG.cfiStepSafe_fall_last_unsafe
 #print axioms Clotho.BinaryCFG.cfiStepSafe_badBranch_unsafe
 #print axioms Clotho.BinaryCFG.cfiStepSafe_unresolved_branch_unsafe
+#print axioms Clotho.BinaryCFG.vopdDecodeVdstY_opposite_parity
+#print axioms Clotho.BinaryCFG.vopdDecodeVdstY_disjoint
+#print axioms Clotho.BinaryCFG.vopdScalarBusValid_lit_sgpr_unsafe
+#print axioms Clotho.BinaryCFG.vopdBankConflict_same_bank_unsafe
+#print axioms Clotho.BinaryCFG.vopdSrc1BankConflict_same_bank_unsafe
 #print axioms Clotho.Proofs.disjoint_linear_stores
 
 def runLitmusFiles (paths : List String) : IO UInt32 := do
@@ -94,13 +99,14 @@ def main (args : List String) : IO UInt32 := do
     return (← runLitmusFiles litmusFiles)
   | "--elf" :: elfFiles =>
     IO.println "========================================================================="
-    IO.println "  Clotho v5.3 — Dual-Arch RDNA 3.5/4 Binary CFG+EXEC+SplitBar+CFI Verifier"
+    IO.println "  Clotho v5.4 — Dual-Arch RDNA 3.5/4 Binary CFG+EXEC+SplitBar+CFI+VOPD"
     IO.println "========================================================================="
     let mut fails := 0
     let mut total := 0
     let mut totalBarUnif := 0
     let mut totalSplitBars := 0
     let mut totalBrCfi := 0
+    let mut totalVopd := 0
     for path in elfFiles do
       let bytes ← IO.FS.readBinFile path
       match extractElfKernels bytes with
@@ -120,10 +126,11 @@ def main (args : List String) : IO UInt32 := do
           totalBarUnif := totalBarUnif + cfg.barriersProofd
           totalSplitBars := totalSplitBars + cfg.splitBarsProofd
           totalBrCfi := totalBrCfi + cfg.branchesProofd
-          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {cfg.instCount} ops, BBs={cfg.basicBlocks}, loops={cfg.backEdges}, iters={cfg.fixpointIters} | sLd={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} (unif={cfg.barriersProofd}, splitPairs={cfg.splitBarsProofd}, brCfi={cfg.branchesProofd})"
+          totalVopd := totalVopd + cfg.vopdProofd
+          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {cfg.instCount} ops, BBs={cfg.basicBlocks}, loops={cfg.backEdges}, iters={cfg.fixpointIters} | sLd={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} (unif={cfg.barriersProofd}, splitPairs={cfg.splitBarsProofd}, brCfi={cfg.branchesProofd}, vopd={cfg.vopdProofd})"
           if !cfg.ok then
-            IO.println s!"            term={cfg.hasTerminator} kmHaz={cfg.kmHazards.take 5} ldHaz={cfg.loadHazards.take 5} dsHaz={cfg.dsHazards.take 5} wawHaz={cfg.wawHazards.take 5} barDs={cfg.barrierDsErrs.take 5} barDiv={cfg.barrierDivErrs.take 5} splitBar={cfg.splitBarErrs.take 5} cfi={cfg.cfiErrs.take 5}"
-    IO.println s!"\nDual-Arch Binary CFG+EXEC+SplitBar+CFI Summary: {total - fails}/{total} BIN-CFG-SAFE ✓ ({totalBarUnif} barriers deadlock-free, {totalSplitBars} RDNA4 split-bar pairs balanced, {totalBrCfi} branches CFI-verified, fails={fails})"
+            IO.println s!"            term={cfg.hasTerminator} kmHaz={cfg.kmHazards.take 5} ldHaz={cfg.loadHazards.take 5} dsHaz={cfg.dsHazards.take 5} wawHaz={cfg.wawHazards.take 5} barDs={cfg.barrierDsErrs.take 5} barDiv={cfg.barrierDivErrs.take 5} splitBar={cfg.splitBarErrs.take 5} cfi={cfg.cfiErrs.take 5} vopdErr={cfg.vopdErrs.take 5}"
+    IO.println s!"\nDual-Arch Binary CFG+EXEC+SplitBar+CFI+VOPD Summary: {total - fails}/{total} BIN-CFG-SAFE ✓ ({totalBarUnif} barriers deadlock-free, {totalSplitBars} RDNA4 split-bar pairs balanced, {totalBrCfi} branches CFI-verified, {totalVopd} VOPD bundles legal, fails={fails})"
     return if fails == 0 then 0 else 1
   | _ => pure ()
 

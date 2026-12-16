@@ -104,6 +104,14 @@ def main():
                 "FF1FA2BF",  # s_cbranch_scc1 +8191 -> way outside .text!
                 "cfi=[(16,",
             ),
+            # 7. Illegal VOPD dual-issue bundle: patch srcx0 to inline literal 255 alongside SGPR srcy0=s15!
+            (
+                "Illegal VOPD Literal+SGPR Bus Collision (gfx1201 VOPD)",
+                os.path.join(ELF_DIR, "dual_1201.hsaco"),
+                "0E0010CA0F000000",  # v_dual_mov_b32 v0, s14 :: v_dual_mov_b32 v1, s15
+                "FF0010CA0F000000",  # v_dual_mov_b32 v0, lit32 :: v_dual_mov_b32 v1, s15 (illegal!)
+                "vopdErr=[104]",
+            ),
         ]
 
         for idx, (label, src, pat, repl, expect) in enumerate(cases, 1):
@@ -116,7 +124,7 @@ def main():
                 sys.exit(1)
             print(f"  [CAUGHT ✓] #{idx} {label} (patched@{off}, EXIT={r.returncode}, matched '{expect}')")
 
-    print("\nALL 30/30 CLEAN DUAL-ARCH .HSACO KERNELS + 6/6 ADVERSARIAL BINARY TAMPER ATTACKS PASSED ✓")
+    print("\nALL 30/30 CLEAN DUAL-ARCH .HSACO KERNELS + 7/7 ADVERSARIAL BINARY TAMPER ATTACKS PASSED ✓")
 
 
 if __name__ == "__main__":
