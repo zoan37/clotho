@@ -350,6 +350,11 @@ def auditAmdgpuBinary (kb : ElfKernelBin) : BinaryAuditReport := Id.run do
       if pendingDsStore then barDsFault := barDsFault + 1
       pc := pc + 4
 
+    -- 7c. RDNA 3.5 & RDNA 4 `s_setpc_b64` (`0xBE8048xx`, SOP1 op 0x48) — non-inlined `__device__` ABI return!
+    else if (w0 >>> 23) == 0x17D && ((w0 >>> 8) &&& 0xFF) == 0x48 then
+      endpgm := true
+      pc := pc + 4
+
     -- 8. General 32-bit SOP/VOP instruction (+ optional 32-bit inline literal)
     else
       pc := pc + (if hasInlineLiteral32 w0 && pc + 8 <= b.size then 8 else 4)
