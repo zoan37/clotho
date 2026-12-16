@@ -12,18 +12,19 @@
   (`kmFifo`, `ldFifo`, `dsFifo`), LDS store drainage (`dsStore`), Wave32 `exec_lo` divergence,
   and RDNA 4 `d16_hi` WAW hazards — with ZERO trust in `llvm-mc` or any disassembler!
 
-  Includes zero-`sorry` Lean 4 binary CFG & EXEC-mask soundness proofs (`[propext, Quot.sound]`):
-    - `sext16_branch_target_forward`
-    - `sext16_branch_target_backedge`
-    - `decodeBinOp9_sgpr_roundtrip`
-    - `decodeBinOp9_vgpr_roundtrip`
-    - `binFifoJoin_drain_sound_left`
-    - `binFifoJoin_drain_sound_right`
+  Includes zero-`sorry` Lean 4 binary CFG, EXEC-mask & split-barrier proofs (`[propext, Quot.sound]`):
+    - `sext16_branch_target_forward` / `sext16_branch_target_backedge`
+    - `decodeBinOp9_sgpr_roundtrip` / `decodeBinOp9_vgpr_roundtrip`
+    - `binFifoJoin_drain_sound_left` / `binFifoJoin_drain_sound_right`
     - `execJoin_uniform_left` / `execJoin_uniform_right`
     - `execJoin_savedUnif_left` / `execJoin_savedUnif_right`
     - `execStep_saveAndNarrow_restore_uniform`
     - `execStep_nested_inner_still_diverged` / `execStep_nested_outer_restores_uniform`
     - `execStep_kill_blocks_restore`
+    - `splitBarJoin_comm` / `splitBarJoin_idem` / `splitBarJoin_mismatch_conflict`
+    - `splitBarStep_signal_wait_roundtrip` / `splitBarStep_double_signal_conflict`
+    - `splitBarStep_orphan_wait_conflict` / `splitBarStep_dsStore_in_window_conflict`
+    - `splitBarExitSafe_iff_idle`
 -/
 
 import Clotho.ISA
@@ -255,6 +256,48 @@ theorem execStep_kill_blocks_restore (st : ExecAbs) (s : Nat)
   unfold execStep eraseSgprs
   simp [hr, List.contains_iff_mem]
 
+/-! ### 1c. RDNA 4 (`gfx1201`) Split-Barrier Protocol Lattice & Zero-`sorry` Proofs -/
+
+/--
+  RDNA 4 (`gfx1201`) hardware split-barrier protocol state machine (`s_barrier_signal` / `s_barrier_wait`):
+  - `idle`: no outstanding barrier signal in flight.
+  - `signaled`: `s_barrier_signal -1` issued; must reach matching `s_barrier_wait 0xffff` with no
+    intervening double signal, LDS store inside the barrier window, or kernel exit (`s_endpgm`).
+  - `conflict`: protocol error or unbalanced CFG merge (`idle ⊔ signaled = conflict`).
+-/
+inductive SplitBarAbs where
+  | unreachable
+  | idle
+  | signaled
+  | conflict
+  deriving Repr, BEq, Inhabited
+
+def splitBarJoin : SplitBarAbs → SplitBarAbs → SplitBarAbs
+  | .unreachable, b => b
+  | a, .unreachable => a
+  | .idle, .idle => .idle
+  | .signaled, .signaled => .signaled
+  | _, _ => .conflict
+
+def splitBarExitSafe : SplitBarAbs → Bool
+  | .idle => true
+  | _ => false
+
+theorem splitBarJoin_comm (a b : SplitBarAbs) :
+    splitBarJoin a b = splitBarJoin b a := by
+  cases a <;> cases b <;> rfl
+
+theorem splitBarJoin_idem (a : SplitBarAbs) :
+    splitBarJoin a a = a := by
+  cases a <;> rfl
+
+theorem splitBarJoin_mismatch_conflict :
+    splitBarJoin .idle .signaled = .conflict := rfl
+
+theorem splitBarExitSafe_iff_idle (st : SplitBarAbs) :
+    splitBarExitSafe st = true ↔ st = .idle := by
+  cases st <;> simp [splitBarExitSafe]
+
 /-! ### 2. Structured Decoded Binary Instruction & Exact CFG Builder -/
 
 inductive BinFlow where
@@ -282,6 +325,34 @@ inductive BinEffect where
   | divExec
   | restoreExec (s : Nat)
   deriving Repr, BEq, Inhabited
+
+def splitBarStep (eff : BinEffect) (st : SplitBarAbs) : SplitBarAbs :=
+  match st with
+  | .unreachable => .unreachable
+  | .conflict => .conflict
+  | .idle =>
+    match eff with
+    | .barrierSignal => .signaled
+    | .barrierWait => .conflict
+    | _ => .idle
+  | .signaled =>
+    match eff with
+    | .barrierWait => .idle
+    | .barrierSignal => .conflict
+    | .dsStore => .conflict
+    | _ => .signaled
+
+theorem splitBarStep_signal_wait_roundtrip :
+    splitBarStep .barrierWait (splitBarStep .barrierSignal .idle) = .idle := rfl
+
+theorem splitBarStep_double_signal_conflict :
+    splitBarStep .barrierSignal .signaled = .conflict := rfl
+
+theorem splitBarStep_orphan_wait_conflict :
+    splitBarStep .barrierWait .idle = .conflict := rfl
+
+theorem splitBarStep_dsStore_in_window_conflict :
+    splitBarStep .dsStore .signaled = .conflict := rfl
 
 structure BinInst where
   pc       : Nat
@@ -739,10 +810,12 @@ structure BinCFGReport where
   loadHazards    : List (Nat × Nat) := []  -- (bytePC, vgpr)
   dsHazards      : List (Nat × Nat) := []  -- (bytePC, vgpr)
   wawHazards     : List (Nat × Nat) := []  -- (bytePC, vgpr)
-  barrierDsErrs  : List Nat := []          -- bytePC
-  barrierDivErrs : List Nat := []          -- bytePC (barrier executed under non-uniform EXEC!)
-  barriersProofd : Nat := 0                -- count of barriers proved uniform (deadlock-free!)
-  ok             : Bool
+  barrierDsErrs   : List Nat := []          -- bytePC
+  barrierDivErrs  : List Nat := []          -- bytePC (barrier executed under non-uniform EXEC!)
+  splitBarErrs    : List Nat := []          -- bytePC (RDNA 4 split-barrier protocol fault!)
+  barriersProofd  : Nat := 0                -- count of barriers proved uniform (deadlock-free!)
+  splitBarsProofd : Nat := 0                -- count of RDNA 4 signal->wait pairs proved balanced!
+  ok              : Bool
   deriving Repr
 
 /--
@@ -802,11 +875,13 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
   for flg in isLeader do
     if flg then bblocks := bblocks + 1
 
-  -- Run chaotic worklist fixpoint over the binary CFG using proved `absJoin` + `execJoin`!
+  -- Run chaotic worklist fixpoint over the binary CFG using proved `absJoin`, `execJoin` & `splitBarJoin`!
   let mut inStates : Array AbsState := Array.replicate n {}
   inStates := inStates.set! 0 { reachable := true }
   let mut execStates : Array ExecAbs := Array.replicate n {}
   execStates := execStates.set! 0 { reachable := true, uniform := true, savedUnif := [] }
+  let mut sbStates : Array SplitBarAbs := Array.replicate n .unreachable
+  sbStates := sbStates.set! 0 .idle
 
   let mut iters := 0
   let mut changed := true
@@ -816,9 +891,11 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
     for i in [:n] do
       let cur := inStates[i]!
       let curEx := execStates[i]!
+      let curSb := sbStates[i]!
       if cur.reachable then
         let outSt := transferBinInst insts[i]! cur
         let outEx := execStep insts[i]!.execEff curEx
+        let outSb := splitBarStep insts[i]!.effect curSb
         for nxt in succs[i]! do
           if nxt < n then
             let prev := inStates[nxt]!
@@ -831,6 +908,11 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
             if joinedEx != prevEx then
               execStates := execStates.set! nxt joinedEx
               changed := true
+            let prevSb := sbStates[nxt]!
+            let joinedSb := splitBarJoin prevSb outSb
+            if joinedSb != prevSb then
+              sbStates := sbStates.set! nxt joinedSb
+              changed := true
 
   -- Audit EVERY reachable raw binary instruction against its stabilized fixpoint state!
   let mut kmHaz : List (Nat × Nat) := []
@@ -839,11 +921,14 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
   let mut wawHaz : List (Nat × Nat) := []
   let mut barDs : List Nat := []
   let mut barDiv : List Nat := []
+  let mut sbErrs : List Nat := []
   let mut barProved : Nat := 0
+  let mut sbProved : Nat := 0
 
   for i in [:n] do
     let st := inStates[i]!
     let exSt := execStates[i]!
+    let sbSt := sbStates[i]!
     if st.reachable then
       let ins := insts[i]!
       let pendKm := st.allKm
@@ -862,33 +947,42 @@ def verifyBinaryCFG (kb : ElfKernelBin) (maxIters : Nat := 256) : BinCFGReport :
         if st.dsStore then barDs := ins.pc :: barDs
         if !exSt.uniform then barDiv := ins.pc :: barDiv
         else barProved := barProved + 1
+        if sbSt != .idle then sbErrs := ins.pc :: sbErrs
       | .barrierWait =>
         if !exSt.uniform then barDiv := ins.pc :: barDiv
         else barProved := barProved + 1
+        if sbSt != .signaled then sbErrs := ins.pc :: sbErrs
+        else sbProved := sbProved + 1
       | .barrierGfx11 =>
         if !exSt.uniform then barDiv := ins.pc :: barDiv
         else barProved := barProved + 1
+      | .dsStore =>
+        if sbSt == .signaled || sbSt == .conflict then sbErrs := ins.pc :: sbErrs
       | _ => pure ()
+      if ins.flow == .term && !splitBarExitSafe sbSt then
+        sbErrs := ins.pc :: sbErrs
 
   let ok := hasTerm && kmHaz.isEmpty && ldHaz.isEmpty && dsHaz.isEmpty &&
-            wawHaz.isEmpty && barDs.isEmpty && barDiv.isEmpty
+            wawHaz.isEmpty && barDs.isEmpty && barDiv.isEmpty && sbErrs.isEmpty
   return {
-    kernelName     := kb.name
-    arch           := kb.arch
-    byteLen        := kb.bytes.size
-    instCount      := n
-    basicBlocks    := bblocks
-    backEdges      := backEdges
-    fixpointIters  := iters
-    hasTerminator  := hasTerm
-    kmHazards      := kmHaz.reverse
-    loadHazards    := ldHaz.reverse
-    dsHazards      := dsHaz.reverse
-    wawHazards     := wawHaz.reverse
-    barrierDsErrs  := barDs.reverse
-    barrierDivErrs := barDiv.reverse
-    barriersProofd := barProved
-    ok             := ok
+    kernelName      := kb.name
+    arch            := kb.arch
+    byteLen         := kb.bytes.size
+    instCount       := n
+    basicBlocks     := bblocks
+    backEdges       := backEdges
+    fixpointIters   := iters
+    hasTerminator   := hasTerm
+    kmHazards       := kmHaz.reverse
+    loadHazards     := ldHaz.reverse
+    dsHazards       := dsHaz.reverse
+    wawHazards      := wawHaz.reverse
+    barrierDsErrs   := barDs.reverse
+    barrierDivErrs  := barDiv.reverse
+    splitBarErrs    := sbErrs.reverse
+    barriersProofd  := barProved
+    splitBarsProofd := sbProved
+    ok              := ok
   }
 
 end Clotho.BinaryCFG

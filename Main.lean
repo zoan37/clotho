@@ -47,6 +47,14 @@ open Clotho.Proofs
 #print axioms Clotho.BinaryCFG.execStep_nested_inner_still_diverged
 #print axioms Clotho.BinaryCFG.execStep_nested_outer_restores_uniform
 #print axioms Clotho.BinaryCFG.execStep_kill_blocks_restore
+#print axioms Clotho.BinaryCFG.splitBarJoin_comm
+#print axioms Clotho.BinaryCFG.splitBarJoin_idem
+#print axioms Clotho.BinaryCFG.splitBarJoin_mismatch_conflict
+#print axioms Clotho.BinaryCFG.splitBarExitSafe_iff_idle
+#print axioms Clotho.BinaryCFG.splitBarStep_signal_wait_roundtrip
+#print axioms Clotho.BinaryCFG.splitBarStep_double_signal_conflict
+#print axioms Clotho.BinaryCFG.splitBarStep_orphan_wait_conflict
+#print axioms Clotho.BinaryCFG.splitBarStep_dsStore_in_window_conflict
 #print axioms Clotho.Proofs.disjoint_linear_stores
 
 def runLitmusFiles (paths : List String) : IO UInt32 := do
@@ -80,11 +88,12 @@ def main (args : List String) : IO UInt32 := do
     return (← runLitmusFiles litmusFiles)
   | "--elf" :: elfFiles =>
     IO.println "========================================================================="
-    IO.println "  Clotho v5.1 — Dual-Arch RDNA 3.5 & RDNA 4 Binary CFG + EXEC Verifier"
+    IO.println "  Clotho v5.2 — Dual-Arch RDNA 3.5/4 Binary CFG + EXEC + SplitBar Verifier"
     IO.println "========================================================================="
     let mut fails := 0
     let mut total := 0
     let mut totalBarUnif := 0
+    let mut totalSplitBars := 0
     for path in elfFiles do
       let bytes ← IO.FS.readBinFile path
       match extractElfKernels bytes with
@@ -102,10 +111,11 @@ def main (args : List String) : IO UInt32 := do
           let tag := if okAll then "BIN-CFG-SAFE ✓" else "BIN-CFG-FAULT ✗"
           if !okAll then fails := fails + 1
           totalBarUnif := totalBarUnif + cfg.barriersProofd
-          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {cfg.instCount} ops, BBs={cfg.basicBlocks}, loops={cfg.backEdges}, iters={cfg.fixpointIters} | sLd={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} (unif={cfg.barriersProofd})"
+          totalSplitBars := totalSplitBars + cfg.splitBarsProofd
+          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {cfg.instCount} ops, BBs={cfg.basicBlocks}, loops={cfg.backEdges}, iters={cfg.fixpointIters} | sLd={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} (unif={cfg.barriersProofd}, splitPairs={cfg.splitBarsProofd})"
           if !cfg.ok then
-            IO.println s!"            term={cfg.hasTerminator} kmHaz={cfg.kmHazards.take 5} ldHaz={cfg.loadHazards.take 5} dsHaz={cfg.dsHazards.take 5} wawHaz={cfg.wawHazards.take 5} barDs={cfg.barrierDsErrs.take 5} barDiv={cfg.barrierDivErrs.take 5}"
-    IO.println s!"\nDual-Arch Binary CFG+EXEC ELF64 Summary: {total - fails}/{total} BIN-CFG-SAFE ✓ ({totalBarUnif} barriers proved deadlock-free, fails={fails})"
+            IO.println s!"            term={cfg.hasTerminator} kmHaz={cfg.kmHazards.take 5} ldHaz={cfg.loadHazards.take 5} dsHaz={cfg.dsHazards.take 5} wawHaz={cfg.wawHazards.take 5} barDs={cfg.barrierDsErrs.take 5} barDiv={cfg.barrierDivErrs.take 5} splitBar={cfg.splitBarErrs.take 5}"
+    IO.println s!"\nDual-Arch Binary CFG+EXEC+SplitBar Summary: {total - fails}/{total} BIN-CFG-SAFE ✓ ({totalBarUnif} barriers deadlock-free, {totalSplitBars} RDNA4 split-bar pairs balanced, fails={fails})"
     return if fails == 0 then 0 else 1
   | _ => pure ()
 
