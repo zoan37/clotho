@@ -9,6 +9,7 @@ open Clotho.WaveSem
 open Clotho.CFG
 open Clotho.MemSafety
 open Clotho.ElfDecode
+open Clotho.BinaryCFG
 open Clotho.Litmus
 open Clotho.Proofs
 
@@ -32,6 +33,12 @@ open Clotho.Proofs
 #print axioms Clotho.ElfDecode.gfx12Scope_roundtrip
 #print axioms Clotho.ElfDecode.gfx12WaitLoadcntDscnt_roundtrip
 #print axioms Clotho.ElfDecode.gfx11Waitcnt_roundtrip
+#print axioms Clotho.BinaryCFG.sext16_branch_target_forward
+#print axioms Clotho.BinaryCFG.sext16_branch_target_backedge
+#print axioms Clotho.BinaryCFG.decodeBinOp9_sgpr_roundtrip
+#print axioms Clotho.BinaryCFG.decodeBinOp9_vgpr_roundtrip
+#print axioms Clotho.BinaryCFG.binFifoJoin_drain_sound_left
+#print axioms Clotho.BinaryCFG.binFifoJoin_drain_sound_right
 #print axioms Clotho.Proofs.disjoint_linear_stores
 
 def runLitmusFiles (paths : List String) : IO UInt32 := do
@@ -65,7 +72,7 @@ def main (args : List String) : IO UInt32 := do
     return (← runLitmusFiles litmusFiles)
   | "--elf" :: elfFiles =>
     IO.println "========================================================================="
-    IO.println "  Clotho v4.5 — Dual-Arch RDNA 3.5 & RDNA 4 HSACO ELF64 Binary Verifier"
+    IO.println "  Clotho v5.0 — Dual-Arch RDNA 3.5 & RDNA 4 Binary CFG ELF64 Verifier"
     IO.println "========================================================================="
     let mut fails := 0
     let mut total := 0
@@ -81,10 +88,14 @@ def main (args : List String) : IO UInt32 := do
         for kb in ks do
           total := total + 1
           let rep := auditAmdgpuBinary kb
-          let tag := if rep.ok then "BIN-SAFE ✓" else "BIN-FAULT ✗"
-          if !rep.ok then fails := fails + 1
-          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {rep.instCount} ops, loops={rep.backEdges} | sLoad={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} atomDev={rep.atomicsDev} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} wmma={rep.wmmaOps} vopd={rep.vopdDualOps}"
-    IO.println s!"\nDual-Arch Binary ELF64 Summary: {total - fails}/{total} BIN-SAFE ✓ (fails={fails})"
+          let cfg := verifyBinaryCFG kb
+          let okAll := rep.ok && cfg.ok
+          let tag := if okAll then "BIN-CFG-SAFE ✓" else "BIN-CFG-FAULT ✗"
+          if !okAll then fails := fails + 1
+          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {cfg.instCount} ops, BBs={cfg.basicBlocks}, loops={cfg.backEdges}, iters={cfg.fixpointIters} | sLd={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers}"
+          if !cfg.ok then
+            IO.println s!"            term={cfg.hasTerminator} kmHaz={cfg.kmHazards.take 5} ldHaz={cfg.loadHazards.take 5} dsHaz={cfg.dsHazards.take 5} wawHaz={cfg.wawHazards.take 5} barDs={cfg.barrierDsErrs.take 5}"
+    IO.println s!"\nDual-Arch Binary CFG ELF64 Summary: {total - fails}/{total} BIN-CFG-SAFE ✓ (fails={fails})"
     return if fails == 0 then 0 else 1
   | _ => pure ()
 

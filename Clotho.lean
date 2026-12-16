@@ -10,5 +10,6 @@ import Clotho.WaveSem
 import Clotho.CFG
 import Clotho.MemSafety
 import Clotho.ElfDecode
+import Clotho.BinaryCFG
 import Clotho.Litmus
 import Clotho.Proofs
