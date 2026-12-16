@@ -8,5 +8,7 @@ import Clotho.FlashAttnBound
 import Clotho.NormBound
 import Clotho.WaveSem
 import Clotho.CFG
+import Clotho.MemSafety
+import Clotho.ElfDecode
 import Clotho.Litmus
 import Clotho.Proofs

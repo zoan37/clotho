@@ -7,6 +7,8 @@ open Clotho.Search
 open Clotho.LitmusParser
 open Clotho.WaveSem
 open Clotho.CFG
+open Clotho.MemSafety
+open Clotho.ElfDecode
 open Clotho.Litmus
 open Clotho.Proofs
 
@@ -22,6 +24,11 @@ open Clotho.Proofs
 #print axioms Clotho.CFG.fifoJoin_drain_sound_left
 #print axioms Clotho.CFG.fifoJoin_drain_sound_right
 #print axioms Clotho.CFG.absJoin_preserves_execDiv_left
+#print axioms Clotho.MemSafety.lds_bank_conflict_free_of_odd_stride
+#print axioms Clotho.MemSafety.lds_bank_conflict_of_even_stride
+#print axioms Clotho.MemSafety.lds_xor_swizzle_conflict_free
+#print axioms Clotho.MemSafety.global_linear_bounds_safe
+#print axioms Clotho.MemSafety.global_2d_tile_bounds_safe
 #print axioms Clotho.Proofs.disjoint_linear_stores
 
 def runLitmusFiles (paths : List String) : IO UInt32 := do
@@ -46,16 +53,39 @@ def runLitmusFiles (paths : List String) : IO UInt32 := do
 
 def main (args : List String) : IO UInt32 := do
   -- Mode 1: `clotho-chk --litmus <file1.litmus> ...`
+  -- Mode 2: `clotho-chk --elf <file.hsaco|file.elf> ...` (Zero-Assembler-Trust RDNA 4 Binary Machine-Code Audit!)
   match args with
   | "--litmus" :: litmusFiles =>
     IO.println "========================================================================="
-    IO.println "  Clotho v3.0 — Certified Plain-Text .litmus Corpus Checker (Lean 4)"
+    IO.println "  Clotho v4.0 — Certified Plain-Text .litmus Corpus Checker (Lean 4)"
     IO.println "========================================================================="
     return (← runLitmusFiles litmusFiles)
+  | "--elf" :: elfFiles =>
+    IO.println "========================================================================="
+    IO.println "  Clotho v4.0 — Zero-Assembler-Trust RDNA 4 HSACO ELF64 Binary Verifier"
+    IO.println "========================================================================="
+    let mut fails := 0
+    let mut total := 0
+    for path in elfFiles do
+      let bytes ← IO.FS.readBinFile path
+      match extractElfKernels bytes with
+      | .error e =>
+        IO.println s!"  [ELF ERR] {path}: {e}"
+        fails := fails + 1
+      | .ok ks =>
+        IO.println s!"\n>>> Binary ELF64: {path} ({ks.length} compiled RDNA 4 kernels):"
+        for kb in ks do
+          total := total + 1
+          let rep := auditGfx12Binary kb
+          let tag := if rep.ok then "BIN-SAFE ✓" else "BIN-FAULT ✗"
+          if !rep.ok then fails := fails + 1
+          IO.println s!"  [{tag}] {rep.kernelName}: {rep.byteLen}B, {rep.instCount} ops | sLoad={rep.sLoads} vLd={rep.vmemLoads} vSt={rep.vmemStores} atomDev={rep.atomicsDev} ds={rep.dsOps} wait={rep.waitOps} bar={rep.barriers} wmma={rep.wmmaOps} vopd={rep.vopdDualOps} endpgm={rep.hasEndpgm}"
+    IO.println s!"\nBinary ELF64 Summary: {total - fails}/{total} BIN-SAFE ✓ (fails={fails})"
+    return if fails == 0 then 0 else 1
   | _ => pure ()
 
   IO.println "========================================================================="
-  IO.println "  Clotho v3.0 — Dual-Arch CFG-Fixpoint Formal GPU Verifier in Lean 4"
+  IO.println "  Clotho v4.0 — Dual-Arch CFG + Binary ELF64 Formal GPU Verifier (Lean 4)"
   IO.println "  Targets: AMD RDNA 3.5 (gfx1151 Strix Halo) & RDNA 4 (gfx1201 R9700)"
   IO.println "========================================================================="
   IO.println ""

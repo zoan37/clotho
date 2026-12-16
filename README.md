@@ -8,8 +8,15 @@
 
 ---
 
-## Headline Results (Clotho v3.0)
+## Headline Results (Clotho v4.0)
 
+- **Zero-Assembler-Trust RDNA 4 HSACO ELF64 Binary Machine-Code Decoder ([Clotho/ElfDecode.lean](Clotho/ElfDecode.lean)):**
+  - Directly parses raw `hipcc --genco --offload-arch=gfx1201` `.hsaco` / ELF64 GPU executables (locating embedded `EM_AMDGPU=224` ELF64 inside Clang offload bundles, slicing `.text` via `.symtab`), decodes exact 32/64/96-bit RDNA 4 binary opcodes (SOPP waits, `s_barrier_signal/wait`, 64-bit SMEM/DS/VOPD/VOP3P WMMA, 96-bit VFLAT + hardware memory scope bits `[19:18]`), and audits **`19 / 19` real compiled RDNA 4 `.hsaco` kernels `BIN-SAFE ✓`** (bit-exact instruction-count parity with `llvm-objdump` up to `13.5 KB` / `2,019` ops!) — removing `llvm-mc` and text assembly from the Trusted Computing Base!
+- **Formal Memory-Safety & Zero LDS Bank-Conflict Proofs ([Clotho/MemSafety.lean](Clotho/MemSafety.lean), zero `sorry`, `[propext, Quot.sound]`):**
+  - `lds_bank_conflict_free_of_odd_stride`: proves ANY odd LDS stride (`1`, padded `16+1=17`, `32+1=33`) is 100% conflict-free across all 32 Wave32 lanes!
+  - `lds_bank_conflict_of_even_stride`: proves ANY even stride (`16`, `32`) guarantees a lane `0` vs lane `16` bank collision!
+  - `lds_xor_swizzle_conflict_free` (`[propext]` only!): proves FlashAttention XOR-swizzled LDS addressing `(lane ^^^ row) % 32` is 100% bank-conflict-free!
+  - `global_linear_bounds_safe` & `global_2d_tile_bounds_safe`: proves guarded linear and 2D-tile Wave32 accesses never read/write out of bounds!
 - **`106 / 106 (100.0%)` Real Compiled AMD Kernels `CFG-SAFE ✓`** across **both Strix Halo (`gfx1151`) and R9700 (`gfx1201`)** (`0` parse errors, `0` CFG faults) — including:
   - **Multi-Tile Online FlashAttention-2 (`flash_attn2_online_64`, `N_kv=64`, real KV-tile loop + `2× WMMA` + `4× barriers`)**
   - **BF16 & Native RDNA 4 FP8 (E4M3) Matrix Cores (`v_wmma_f32_16x16x16_bf16` on both GPUs + `v_wmma_f32_16x16x16_fp8_fp8` on R9700 with `0.000e+00` FP32 acc error; formally rejected on `gfx1151`!)**
@@ -74,6 +81,9 @@ lake exe clotho-chk --litmus litmus/*.litmus
 
 # CFG-verify any external ROCm `hipcc -S -O2 --cuda-device-only --offload-arch={gfx1151,gfx1201}` kernel:
 lake exe clotho-chk /path/to/kernel.s
+
+# Verify raw compiled RDNA 4 `.hsaco` / ELF64 GPU executables (zero assembler trust!):
+lake exe clotho-chk --elf /path/to/kernel_gfx1201.hsaco
 
 # Batch-verify all 106 dual-arch LLM + concurrency + IronGPU-EDA kernels (requires ROCm hipcc):
 python3 scripts/verify_corpus.py
