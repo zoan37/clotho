@@ -104,12 +104,12 @@ def main():
                 "FF1FA2BF",  # s_cbranch_scc1 +8191 -> way outside .text!
                 "cfi=[(16,",
             ),
-            # 7. Illegal VOPD dual-issue bundle: patch srcx0 to inline literal 255 alongside SGPR srcy0=s15!
+            # 7. Illegal VOPD dual-issue bundle: patch BOTH srcx0 & srcy0 to inline literal 255!
             (
-                "Illegal VOPD Literal+SGPR Bus Collision (gfx1201 VOPD)",
+                "Illegal VOPD Dual-Literal Collision (gfx1201 VOPD)",
                 os.path.join(ELF_DIR, "dual_1201.hsaco"),
                 "0E0010CA0F000000",  # v_dual_mov_b32 v0, s14 :: v_dual_mov_b32 v1, s15
-                "FF0010CA0F000000",  # v_dual_mov_b32 v0, lit32 :: v_dual_mov_b32 v1, s15 (illegal!)
+                "FF0010CAFF000000",  # v_dual_mov_b32 v0, lit32 :: v_dual_mov_b32 v1, lit32 (illegal!)
                 "vopdErr=[104]",
             ),
         ]

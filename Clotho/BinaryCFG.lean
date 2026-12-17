@@ -377,15 +377,10 @@ theorem vopdDecodeVdstY_disjoint (vdstX vdstYHi : Nat) :
   exact hp rfl
 
 /-- RDNA 3.5 / RDNA 4 `VOPD` scalar/literal bus legality check:
-    - Up to 2 SGPRs (`< 106`) are allowed (`s_a`, `s_b`) on the dual scalar bus
-    - Cannot combine a 32-bit inline literal (`255`) with an SGPR (`< 106`) -/
+    - Up to 2 SGPRs (`< 106`) OR 1 SGPR + 1 32-bit inline literal (`255`) are legal on the dual scalar bus
+    - Cannot encode two independent 32-bit inline literals (`srcx0 == 255 && srcy0 == 255`) in a single 96-bit VOPD bundle -/
 def vopdScalarBusValid (srcx0 srcy0 : Nat) : Bool :=
-  let xSgpr := srcx0 < 106
-  let ySgpr := srcy0 < 106
-  let xLit  := srcx0 == 255
-  let yLit  := srcy0 == 255
-  if (xLit && ySgpr) || (yLit && xSgpr) then false
-  else true
+  !(srcx0 == 255 && srcy0 == 255)
 
 /-- RDNA 3.5 (`gfx1151`) `VOPD` VGPR 4-bank port-0 check (`srcx0` vs `srcy0`).
     RDNA 4 (`gfx1201`) upgraded VGPR port-0 to lift this restriction! -/
@@ -407,12 +402,15 @@ def vopdLegal (isGfx11 : Bool) (opx opy srcx0 vsrcx1 srcy0 vsrcy1 : Nat) : Bool 
   (!isGfx11 || vopdSrc0BankValid srcx0 srcy0) &&
   vopdSrc1BankValid opx opy vsrcx1 vsrcy1
 
-theorem vopdScalarBusValid_lit_sgpr_unsafe (s : Nat) (hs : s < 106) :
-    vopdScalarBusValid 255 s = false ∧ vopdScalarBusValid s 255 = false := by
+theorem vopdScalarBusValid_dual_lit_unsafe :
+    vopdScalarBusValid 255 255 = false := by
+  rfl
+
+theorem vopdScalarBusValid_lit_sgpr_safe (s : Nat) (hs : s < 106) :
+    vopdScalarBusValid 255 s = true ∧ vopdScalarBusValid s 255 = true := by
   unfold vopdScalarBusValid
-  have h255 : ¬ (255 < 106) := by omega
   have hne : (s == 255) = false := beq_false_of_ne (by omega)
-  simp [hs, h255, hne]
+  simp [hne]
 
 theorem vopdBankConflict_same_bank_unsafe (v0 v1 : Nat) (hb : v0 % 4 = v1 % 4) :
     vopdSrc0BankValid (256 + v0) (256 + v1) = false := by

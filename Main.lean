@@ -63,7 +63,8 @@ open Clotho.Proofs
 #print axioms Clotho.BinaryCFG.cfiStepSafe_unresolved_branch_unsafe
 #print axioms Clotho.BinaryCFG.vopdDecodeVdstY_opposite_parity
 #print axioms Clotho.BinaryCFG.vopdDecodeVdstY_disjoint
-#print axioms Clotho.BinaryCFG.vopdScalarBusValid_lit_sgpr_unsafe
+#print axioms Clotho.BinaryCFG.vopdScalarBusValid_dual_lit_unsafe
+#print axioms Clotho.BinaryCFG.vopdScalarBusValid_lit_sgpr_safe
 #print axioms Clotho.BinaryCFG.vopdBankConflict_same_bank_unsafe
 #print axioms Clotho.BinaryCFG.vopdSrc1BankConflict_same_bank_unsafe
 #print axioms Clotho.Proofs.disjoint_linear_stores
